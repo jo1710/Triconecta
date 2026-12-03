@@ -11,4 +11,4 @@ self.TRI_FIREBASE_CONFIG = {
 
 // Chave pública de notificações (Firebase → Configurações do projeto → Cloud Messaging →
 // Certificados push da Web → "Gerar par de chaves"). Enquanto estiver vazia, as notificações ficam desligadas.
-self.TRI_VAPID_KEY = '';
+self.TRI_VAPID_KEY = 'BMSUPpu2NPd4kGmgmuDr1Rr1hQO4a1lRIEPrhc0jW3AiOqMpXYmtlR-FwfFfGplRHsDGf7vyWlEYloTOqMHFqWk';
