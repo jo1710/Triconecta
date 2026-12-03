@@ -1,6 +1,6 @@
 // Service worker do TriConecta: deixa o app instalável e abre sem internet.
 // Ao mudar qualquer arquivo do app, aumente a VERSAO para os celulares baixarem a nova versão.
-const VERSAO = 'triconecta-v1';
+const VERSAO = 'triconecta-v2';
 const ARQUIVOS = [
   './', './index.html', './style.css', './app.js', './firebase-config.js', './manifest.webmanifest',
   './vendor/firebase-app-compat.js', './vendor/firebase-auth-compat.js', './vendor/firebase-firestore-compat.js',
