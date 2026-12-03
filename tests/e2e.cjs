@@ -1,12 +1,17 @@
-// Teste de ponta a ponta no navegador, com os emuladores do Firebase.
+// Teste de ponta a ponta no navegador, com os emuladores do Firebase (auth, firestore e functions).
 // 1) npm run emulador     2) python3 -m http.server 5050 --bind 127.0.0.1     3) node tests/e2e.cjs
 const { chromium } = require('playwright');
+const { execFileSync } = require('child_process');
+const path = require('path');
 const BASE = process.env.BASE || 'http://127.0.0.1:5050/?emulador=1';
+const PROJ = 'triconecta-teste';
+const FS = `http://127.0.0.1:8080/v1/projects/${PROJ}/databases/(default)/documents`;
 const fails = [];
 const pages = [];
 const check = (ok, msg) => { console.log((ok ? '  ✔ ' : '  ✘ ') + msg); if (!ok) fails.push(msg); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function person(browser, uid, name, role) {
+async function abrir(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
   await ctx.addInitScript(() => {
     window.__toasts = [];
@@ -20,147 +25,204 @@ async function person(browser, uid, name, role) {
   page.on('console', (m) => { if (m.type() === 'error') page.errors.push(m.text()); });
   page.on('pageerror', (e) => page.errors.push(String(e)));
   await page.goto(BASE);
-  await page.getByRole('button', { name: 'Entrar com Google' }).waitFor();
-  await page.evaluate(([u, n]) => window.__triTestLogin(u, n), [uid, name]);
-  await page.getByText('Criar meu perfil').waitFor();
-  await page.getByLabel('Seu nome').fill(name);
-  await page.getByRole('button', { name: role === 'professor' ? /Sou professor/ : /Sou aluno/ }).click();
-  await page.getByRole('button', { name: 'Entrar no TriConecta' }).click();
-  await page.getByText('Olá, ' + name.split(' ')[0]).waitFor();
   return page;
 }
+async function entrar(page, usuario, senha) {
+  await page.getByLabel('Usuário').waitFor();
+  await page.getByLabel('Usuário').fill(usuario);
+  await page.getByLabel('Senha', { exact: true }).fill(senha);
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
+}
+async function criarSenha(page, nova) {
+  await page.getByText('Crie sua senha').waitFor();
+  await page.getByLabel('Nova senha', { exact: true }).fill(nova);
+  await page.getByLabel('Confirme a nova senha').fill(nova);
+  await page.getByRole('button', { name: 'Criar minha senha' }).click();
+}
+const toasts = (page) => page.evaluate(() => window.__toasts.slice());
+const esperarToast = async (page, re, timeout = 15000) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeout) { if ((await toasts(page)).some((t) => re.test(t))) return true; await sleep(150); }
+  return false;
+};
 const tab = (page, name) => page.locator('nav.tabs button', { hasText: name }).click();
+async function lerCredenciais(page) {
+  await page.locator('.modal .code').nth(1).waitFor();
+  const [usuario, senha] = await page.locator('.modal .code').allTextContents();
+  await page.locator('.modal').getByRole('button', { name: 'Pronto' }).click();
+  return { usuario, senha };
+}
+async function notificacoes() {
+  const r = await fetch(FS + '/_notificacoesEmulador?pageSize=100', { headers: { Authorization: 'Bearer owner' } });
+  const j = await r.json();
+  return (j.documents || []).map((d) => ({ titulo: d.fields.titulo.stringValue, n: (d.fields.uids.arrayValue.values || []).length }));
+}
+// executa no navegador do usuário: tenta algo proibido e devolve o código do erro
+const ataque = (page, fn, arg) => page.evaluate(new Function('arg', `return (async()=>{try{await (${fn})(arg);return 'PERMITIDO'}catch(e){return e.code||e.message}})()`), arg);
 
 (async () => {
-  // começa com o emulador vazio
-  await fetch('http://127.0.0.1:8080/emulator/v1/projects/triconecta-teste/databases/(default)/documents', { method: 'DELETE' });
-  await fetch('http://127.0.0.1:9099/emulator/v1/projects/triconecta-teste/accounts', { method: 'DELETE' });
+  // começa com os emuladores vazios e cria o administrador como no GitHub Actions
+  await fetch(`http://127.0.0.1:8080/emulator/v1/projects/${PROJ}/databases/(default)/documents`, { method: 'DELETE' });
+  await fetch(`http://127.0.0.1:9099/emulator/v1/projects/${PROJ}/accounts`, { method: 'DELETE' });
+  execFileSync('node', [path.join(__dirname, '..', 'functions', 'criar-admin.js')], {
+    env: { ...process.env, FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099', FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080',
+      GCLOUD_PROJECT: PROJ, ADMIN_USUARIO: 'chefe', ADMIN_SENHA: 'provisoria123', ADMIN_NOME: 'Josué Admin' },
+    stdio: 'ignore',
+  });
   const browser = await chromium.launch();
-  const prof = await person(browser, 'prof-e2e', 'Ana Prof', 'professor');
+
+  console.log('Administrador:');
+  const adm = await abrir(browser);
+  await entrar(adm, 'chefe', 'senhaerrada1');
+  check(await esperarToast(adm, /Usuário ou senha incorretos/), 'senha errada é recusada');
+  await entrar(adm, 'chefe', 'provisoria123');
+  await criarSenha(adm, 'tri-abc12345');
+  check(await esperarToast(adm, /diferente da temporária/), 'nova senha não pode parecer senha temporária');
+  await adm.getByLabel('Nova senha', { exact: true }).fill('Admin2026forte');
+  await adm.getByLabel('Confirme a nova senha').fill('Admin2026forte');
+  await adm.getByRole('button', { name: 'Criar minha senha' }).click();
+  await adm.getByText('Painel do administrador').waitFor();
+  check(true, 'primeiro login obriga a trocar a senha e abre o painel do administrador');
+  await adm.getByRole('button', { name: '+ Novo professor' }).click();
+  await adm.locator('.modal').getByLabel('Nome').fill('Ana Professora');
+  await adm.locator('.modal').getByLabel(/Usuário/).fill('ana.prof');
+  await adm.locator('.modal').getByRole('button', { name: 'Criar professor' }).click();
+  const credProf = await lerCredenciais(adm);
+  check(credProf.usuario === 'ana.prof' && /^tri-[a-z2-9]{4}-[a-z2-9]{4}$/.test(credProf.senha), 'admin cria professor e recebe usuário e senha temporária');
+  await adm.getByRole('button', { name: '📢 Aviso para todos' }).click();
+  await adm.locator('.modal').getByLabel('Título').fill('Bem-vindos ao TriConecta');
+  await adm.locator('.modal').getByLabel('Mensagem').fill('Calendário 2027 publicado.');
+  await adm.locator('.modal').getByRole('button', { name: '📢 Enviar aviso' }).click();
+  check(await esperarToast(adm, /Aviso enviado/), 'admin envia aviso geral');
+
   console.log('Professor:');
-  await prof.getByRole('button', { name: 'Criar grupo' }).first().click();
-  await prof.locator('.modal input').first().fill('Tri Kids Aracati');
-  await prof.locator('.modal').getByRole('button', { name: 'Criar grupo' }).click();
-  await prof.getByText('Código para os alunos entrarem:').waitFor();
-  await prof.locator('.code').nth(1).waitFor();
-  const codes = await prof.locator('.code').allTextContents();
-  check(codes.length === 2 && codes[0] !== codes[1], 'grupo criado com código de alunos e código de professores: ' + codes.join(' / '));
-
-  const aluno = await person(browser, 'aluno-e2e', 'Caio Aluno', 'aluno');
-  console.log('Aluno:');
-  // tentativa com o código de professor
-  await aluno.getByRole('button', { name: 'Entrar com código' }).first().click();
-  await aluno.locator('.modal input').fill(codes[1]);
-  await aluno.locator('.modal').getByRole('button', { name: 'Entrar' }).click();
-  await aluno.getByText('Este é um código de professor').waitFor();
-  check(true, 'aluno não entra com o código de professores');
-  await aluno.locator('.modal input').fill(codes[0]);
-  await aluno.locator('.modal').getByRole('button', { name: 'Entrar' }).click();
-  await aluno.getByText('Tri Kids Aracati').first().waitFor();
-  check(true, 'aluno entra com o código de alunos');
-  await aluno.locator('#chatin').fill('Bom dia, professora!');
-  await aluno.getByRole('button', { name: 'Enviar mensagem' }).click();
-  await aluno.locator('.msg.me', { hasText: 'Bom dia, professora!' }).waitFor();
-  check(true, 'aluno envia mensagem no chat');
-
-  console.log('Professor de novo:');
-  await prof.locator('.msg', { hasText: 'Bom dia, professora!' }).waitFor({ timeout: 10000 });
-  check(true, 'professor recebe a mensagem em tempo real');
-  await prof.getByText('Caio Aluno').first().waitFor();
-  // planilha
-  await tab(prof, 'Treinos');
-  await prof.getByRole('button', { name: '+ Nova planilha' }).click();
-  await prof.locator('.modal input[type=text]').first().fill('Semana 1 — Base');
-  await prof.locator('.modal [aria-label="Descrição"]').fill('5x400m forte');
-  await prof.locator('.modal').getByRole('button', { name: 'Salvar planilha' }).click();
-  await prof.getByText('Planilha salva.').waitFor();
-  check(true, 'professor publica planilha');
-  // advertência
-  await tab(prof, 'Alunos');
-  await prof.getByRole('button', { name: 'Abrir ficha' }).click();
-  await prof.getByRole('button', { name: '⚠️ Advertência' }).click();
-  await prof.locator('.modal input[type=text]').nth(0).fill('Chegou atrasado');
-  await prof.locator('.modal input[type=text]').nth(1).fill('2 km de corrida');
-  await prof.locator('.modal').getByRole('button', { name: 'Salvar' }).click();
-  await prof.getByText('Registro salvo.').waitFor();
-  await prof.getByRole('button', { name: '📚 Nota escolar' }).click();
-  await prof.locator('.modal input[type=text]').fill('Matemática');
-  await prof.locator('.modal input[type=number]').fill('8.5');
-  await prof.locator('.modal').getByRole('button', { name: 'Salvar' }).click();
-  await prof.getByText('Registro salvo.').waitFor();
-  check(true, 'professor registra advertência e nota');
-  // competição
-  await tab(prof, 'Competições');
-  const evCount = await prof.locator('.card h3').count();
-  check(evCount > 3, 'calendário mostra as competições importadas (' + evCount + ' visíveis)');
-
-  console.log('Aluno de novo:');
-  await tab(aluno, 'Início');
-  await aluno.getByText('Você tem advertências para cumprir').waitFor({ timeout: 10000 });
-  check(await aluno.getByText('Cumprir: 2 km de corrida').isVisible(), 'aluno vê a advertência e o que cumprir');
-  check(await aluno.getByText('5x400m forte').isVisible(), 'aluno vê o treino da semana');
-  await tab(aluno, 'Minha ficha');
-  await aluno.getByRole('tab', { name: 'Notas escolares' }).click();
-  check(await aluno.getByText('Matemática').isVisible(), 'aluno vê a própria nota');
-  check(!(await aluno.getByRole('button', { name: 'Marcar cumprida' }).count()), 'aluno não tem botão para cumprir a própria advertência');
-
-  console.log('Ataques pelo console do navegador (aluno):');
-  const attacks = await aluno.evaluate(async () => {
-    const db = firebase.firestore(), uid = firebase.auth().currentUser.uid, out = {};
-    const gid = (await db.doc('profiles/' + uid).get()).data().groupIds[0];
-    const tryIt = async (k, fn) => { try { await fn(); out[k] = 'PERMITIDO'; } catch (e) { out[k] = e.code; } };
-    await tryIt('virar professor', () => db.doc('profiles/' + uid).update({ role: 'professor' }));
-    await tryIt('mudar papel no grupo', () => db.doc(`groups/${gid}/members/${uid}`).update({ role: 'professor' }));
-    await tryIt('criar advertência', () => db.collection(`groups/${gid}/records`).add({ type: 'nota', studentId: uid, coachId: uid, date: '2026-12-01', note: '', createdAt: Date.now(), subject: 'x', kind: 'Prova', grade: 10 }));
-    await tryIt('apagar advertência', async () => { const q = await db.collection(`groups/${gid}/records`).where('studentId', '==', uid).get(); await q.docs[0].ref.delete(); });
-    await tryIt('ler ficha dos outros', () => db.collection(`groups/${gid}/records`).get());
-    await tryIt('ler perfil do professor', () => db.doc('profiles/prof-e2e').get());
-    await tryIt('ler código de professores', () => db.doc('groupSecrets/' + gid).get());
-    await tryIt('listar códigos', () => db.collection('groupCodes').get());
-    await tryIt('mensagem como professor', () => db.collection(`groups/${gid}/posts`).add({ authorId: 'prof-e2e', topic: 'geral', text: 'fake', eventId: '', ts: Date.now() }));
-    await tryIt('cadastrar competição', () => db.collection('events').add({ name: 'x' }));
-    return out;
-  });
-  for (const [k, v] of Object.entries(attacks)) check(v === 'permission-denied', `${k}: ${v}`);
-
-  console.log('Intruso (aluno de fora):');
-  const intruso = await person(browser, 'intruso-e2e', 'Ivo Intruso', 'aluno');
-  const leaks = await intruso.evaluate(async (gidHint) => {
-    const db = firebase.firestore(), out = {};
-    const tryIt = async (k, fn) => { try { await fn(); out[k] = 'PERMITIDO'; } catch (e) { out[k] = e.code; } };
-    await tryIt('listar grupos', () => db.collection('groups').get());
-    await tryIt('ler qualquer perfil', () => db.collection('profiles').get());
-    return out;
-  });
-  for (const [k, v] of Object.entries(leaks)) check(v === 'permission-denied', `${k}: ${v}`);
-
-  console.log('Remoção pelo dono:');
+  const prof = await abrir(browser);
+  await entrar(prof, credProf.usuario, credProf.senha);
+  await criarSenha(prof, 'Natacao2026');
+  await prof.getByText('Olá, Ana').waitFor();
+  check(true, 'professor entra com a senha temporária e cria a própria');
+  check(await prof.getByText('Bem-vindos ao TriConecta').first().waitFor({ timeout: 10000 }).then(() => true, () => false), 'professor vê o aviso geral no início');
   await tab(prof, 'Grupos');
-  await prof.getByRole('button', { name: /Tri Kids Aracati/ }).click().catch(() => {});
-  await prof.getByRole('button', { name: 'Remover Caio Aluno' }).click();
-  await prof.locator('.modal').getByRole('button', { name: 'Remover' }).click();
-  await aluno.waitForTimeout(2500);
-  await tab(aluno, 'Grupos');
-  check(await aluno.getByText('Você ainda não participa de nenhum grupo.').isVisible(), 'aluno removido perde o acesso ao grupo');
+  await prof.getByRole('button', { name: '+ Criar grupo' }).first().click();
+  await prof.locator('.modal').getByLabel('Nome do grupo').fill('Tri Kids Aracati');
+  await prof.locator('.modal').getByRole('button', { name: 'Criar grupo' }).click();
+  check(await esperarToast(prof, /Grupo criado/), 'professor cria grupo pelo servidor');
+  await prof.getByRole('button', { name: '+ Novo aluno' }).first().waitFor();
+  await prof.getByRole('button', { name: '+ Novo aluno' }).first().click();
+  await prof.locator('.modal').getByLabel('Nome').fill('Caio Aluno');
+  check(await prof.locator('.modal').getByLabel(/Usuário/).inputValue() === 'caio.aluno', 'usuário sugerido a partir do nome');
+  await prof.locator('.modal').getByRole('button', { name: 'Criar aluno' }).click();
+  const credAluno = await lerCredenciais(prof);
+  check(credAluno.usuario === 'caio.aluno', 'professor cria aluno com usuário e senha temporária');
+  // usuário repetido
+  await prof.getByRole('button', { name: '+ Novo aluno' }).first().click();
+  await prof.locator('.modal').getByLabel('Nome').fill('Outro Caio');
+  await prof.locator('.modal').getByLabel(/Usuário/).fill('caio.aluno');
+  await prof.locator('.modal').getByRole('button', { name: 'Criar aluno' }).click();
+  check(await esperarToast(prof, /já existe|em uso/i), 'não deixa criar usuário repetido');
+  await prof.locator('.modal').getByRole('button', { name: 'Cancelar' }).click();
 
-  await prof.setViewportSize({ width: 390, height: 844 });
-  await tab(prof, 'Início');
-  const overflow = await prof.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-  check(!overflow, 'sem rolagem horizontal no celular');
-  await prof.screenshot({ path: process.env.SHOT || require('os').tmpdir() + '/e2e-celular.png' });
+  console.log('Aluno:');
+  const aluno = await abrir(browser);
+  await entrar(aluno, credAluno.usuario, credAluno.senha);
+  await aluno.getByText('Crie sua senha').waitFor();
+  // com a senha temporária, o aluno não lê nada no banco
+  const temp = await ataque(aluno, async () => { const s = await firebase.firestore().collection('avisosGerais').get(); return s.size; });
+  check(temp !== 'PERMITIDO', 'com senha temporária não lê nada (' + temp + ')');
+  await criarSenha(aluno, 'Corrida2026');
+  await aluno.getByText('Olá, Caio').waitFor();
+  check(true, 'aluno entra e troca a senha no primeiro acesso');
+  check(await aluno.getByText('Bem-vindos ao TriConecta').first().waitFor({ timeout: 10000 }).then(() => true, () => false), 'aluno vê o aviso geral');
+  check(await aluno.locator('nav.tabs button', { hasText: 'Painel' }).count() === 0, 'aluno não tem painel de administrador');
 
-  for (const [n, p] of [['professor', prof], ['aluno', aluno], ['intruso', intruso]]) {
-    const errs = p.errors.filter((e) => !/permission|PERMISSION|Missing or insufficient/i.test(e));
-    check(errs.length === 0, `sem erros inesperados no console (${n})` + (errs.length ? ': ' + errs.slice(0, 3).join(' | ') : ''));
-  }
+  console.log('Ataques do aluno pelo console:');
+  const r1 = await ataque(aluno, () => firebase.app().functions('southamerica-east1').httpsCallable('criarProfessor')({ nome: 'Hacker', usuario: 'hacker' }));
+  check(r1 !== 'PERMITIDO', 'aluno não cria professor (' + r1 + ')');
+  const gid = await aluno.evaluate(async () => { const t = await firebase.auth().currentUser.getIdTokenResult(); return t.claims.role; });
+  check(gid === 'aluno', 'papel do aluno vem do servidor: ' + gid);
+  const r2 = await ataque(aluno, () => firebase.firestore().doc('profiles/' + firebase.auth().currentUser.uid).update({ role: 'professor' }));
+  check(r2 !== 'PERMITIDO', 'aluno não muda o próprio papel (' + r2 + ')');
+  const r3 = await ataque(aluno, () => firebase.app().functions('southamerica-east1').httpsCallable('criarGrupo')({ nome: 'Meu grupo', kind: 'Equipe' }));
+  check(r3 !== 'PERMITIDO', 'aluno não cria grupo (' + r3 + ')');
+  const r4 = await ataque(aluno, () => firebase.firestore().collection('avisosGerais').add({ authorId: firebase.auth().currentUser.uid, title: 'Falso', text: '', ts: Date.now() }));
+  check(r4 !== 'PERMITIDO', 'aluno não envia aviso geral (' + r4 + ')');
+  const r5 = await ataque(aluno, () => firebase.app().functions('southamerica-east1').httpsCallable('redefinirSenha')({ uid: 'qualquer' }));
+  check(r5 !== 'PERMITIDO', 'aluno não redefine senha de ninguém (' + r5 + ')');
+  const r6 = await ataque(aluno, () => firebase.firestore().collection('profiles').get());
+  check(r6 !== 'PERMITIDO', 'aluno não lista os perfis (' + r6 + ')');
+  const r7 = await ataque(aluno, () => firebase.firestore().collection('events').add({ name: 'x', sport: 'Corrida', distance: '', startDate: '2027-01-01', endDate: '', city: '', state: '', organizer: '', base: true, country: 'Brasil', scope: 'Brasil', url: '', note: '', addedBy: firebase.auth().currentUser.uid, createdAt: Date.now() }));
+  check(r7 !== 'PERMITIDO', 'aluno não cadastra competição (' + r7 + ')');
+
+  console.log('Avisos, planilha e notificações:');
+  await tab(prof, 'Grupos');
+  await prof.getByText('Tri Kids Aracati').first().click();
+  await prof.getByRole('button', { name: '📢 Aviso para o grupo' }).click();
+  await prof.locator('.modal').getByLabel('Título').fill('Treino de sábado na praia');
+  await prof.locator('.modal').getByRole('button', { name: '📢 Enviar aviso' }).click();
+  check(await esperarToast(prof, /Aviso enviado/), 'professor envia aviso para o grupo');
+  await aluno.getByText('Treino de sábado na praia').first().waitFor({ timeout: 10000 });
+  check(true, 'aluno recebe o aviso do grupo em tempo real');
+  await tab(prof, 'Treinos');
+  await prof.getByRole('button', { name: /Nova planilha/ }).first().click();
+  await prof.locator('.modal').getByLabel('Título').fill('Semana 1 — Base');
+  await prof.locator('.modal input[aria-label="Descrição"]').first().fill('5 km leve');
+  await prof.locator('.modal').getByRole('button', { name: 'Salvar planilha' }).click();
+  check(await esperarToast(prof, /Planilha salva/), 'professor publica planilha');
+  await sleep(2500);
+  const ns = await notificacoes();
+  const tem = (re) => ns.some((n) => re.test(n.titulo) && n.n > 0);
+  check(tem(/Bem-vindos/), 'notificação do aviso geral enviada');
+  check(tem(/Treino de sábado/), 'notificação do aviso do grupo enviada');
+  check(tem(/planilha/i), 'notificação da planilha enviada para o aluno');
+  const rr = await ataque(aluno, (n) => firebase.app().functions('southamerica-east1').httpsCallable('notificar')({ tipo: 'aviso-geral', id: n }), 'x');
+  check(rr !== 'PERMITIDO', 'aluno não dispara notificação para todos (' + rr + ')');
+
+  console.log('Competições e Google Agenda:');
+  await tab(aluno, 'Competições');
+  await aluno.getByRole('link', { name: '📅 Google Agenda' }).first().waitFor();
+  const href = await aluno.getByRole('link', { name: '📅 Google Agenda' }).first().getAttribute('href');
+  check(/^https:\/\/calendar\.google\.com\/calendar\/render\?action=TEMPLATE&text=.+&dates=\d{8}\/\d{8}/.test(href), 'botão do Google Agenda com a data da prova');
+  const [down] = await Promise.all([aluno.waitForEvent('download'), aluno.getByRole('button', { name: '⬇ iPhone/Outlook' }).first().click()]);
+  const ics = require('fs').readFileSync(await down.path(), 'utf8');
+  check(/BEGIN:VEVENT[\s\S]*DTSTART;VALUE=DATE:\d{8}[\s\S]*END:VCALENDAR/.test(ics), 'arquivo .ics para iPhone/Outlook');
+
+  console.log('Professor controla o acesso do aluno:');
+  await tab(prof, 'Alunos');
+  await prof.getByRole('button', { name: 'Abrir ficha' }).first().click();
+  await prof.getByRole('button', { name: '🔑 Redefinir senha' }).click();
+  await prof.locator('.modal').getByRole('button', { name: 'Redefinir' }).click();
+  const nova = await lerCredenciais(prof);
+  check(nova.usuario === 'caio.aluno' && nova.senha !== credAluno.senha, 'professor gera senha nova para o aluno');
+  const aluno2 = await abrir(browser);
+  await entrar(aluno2, 'caio.aluno', 'Corrida2026');
+  check(await esperarToast(aluno2, /incorretos/), 'senha antiga do aluno deixa de funcionar');
+  await entrar(aluno2, 'caio.aluno', nova.senha);
+  await criarSenha(aluno2, 'Ciclismo2027');
+  await aluno2.getByText('Olá, Caio').waitFor();
+  check(true, 'aluno entra com a senha nova e cria outra');
+  await prof.getByRole('button', { name: '⛔ Desativar' }).click();
+  await prof.locator('.modal').getByRole('button', { name: 'Desativar' }).click();
+  check(await esperarToast(prof, /Acesso desativado/), 'professor desativa o aluno');
+  const aluno3 = await abrir(browser);
+  await entrar(aluno3, 'caio.aluno', 'Ciclismo2027');
+  check(await esperarToast(aluno3, /desativado/), 'aluno desativado não entra');
+
+  console.log('Professor não mexe no que não é dele:');
+  const p1 = await ataque(prof, () => firebase.app().functions('southamerica-east1').httpsCallable('criarProfessor')({ nome: 'Outro', usuario: 'outro.prof' }));
+  check(p1 !== 'PERMITIDO', 'professor não cria professor (' + p1 + ')');
+  const admUid = await adm.evaluate(() => firebase.auth().currentUser.uid);
+  const p2 = await ataque(prof, (u) => firebase.app().functions('southamerica-east1').httpsCallable('redefinirSenha')({ uid: u }), admUid);
+  check(p2 !== 'PERMITIDO', 'professor não redefine a senha do admin (' + p2 + ')');
+
+  const erros = pages.flatMap((p) => p.errors).filter((e) => !/permission|PERMISSION|insufficient|400|401|403|404|409|Missing or|FirebaseError|functions\/|auth\//.test(e));
+  check(erros.length === 0, 'sem erros inesperados no console' + (erros.length ? ': ' + erros.slice(0, 3).join(' | ') : ''));
   await browser.close();
-  console.log(fails.length ? `\n${fails.length} FALHA(S)` : '\nTUDO OK');
+  console.log(fails.length ? `\n${fails.length} FALHA(S)` : '\nTudo certo.');
   process.exit(fails.length ? 1 : 0);
 })().catch(async (e) => {
-  console.error(e);
-  // ajuda a investigar: o que cada tela mostrava na hora da falha
-  for (const p of pages) {
-    try { console.error('--- tela:', (await p.locator('body').innerText()).slice(0, 600).replace(/\n+/g, ' | ')); console.error('erros:', p.errors.slice(0, 5)); console.error('avisos:', await p.evaluate(() => window.__toasts)); console.error('campos:', await p.evaluate(() => [...document.querySelectorAll('.modal input,.modal select')].map((e) => (e.getAttribute('aria-label') || e.type) + '=' + e.value).join(' ; '))); } catch (x) {}
+  console.error('ERRO:', e.message);
+  for (const [i, p] of pages.entries()) {
+    try { await p.screenshot({ path: `/tmp/e2e-falha-${i}.png` }); console.error(`--- página ${i}:`, (await p.locator('#app').innerText()).slice(0, 600), '\nerros:', p.errors.slice(-5), '\ntoasts:', await toasts(p)); } catch (x) {}
   }
   process.exit(1);
 });

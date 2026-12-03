@@ -2,19 +2,10 @@ rules_version = '2';
 
 // TriConecta — regras de segurança do Firestore.
 //
-// Modelo:
-//   profiles/{uid}                    perfil privado (só o dono lê/escreve)
-//   groups/{gid}                      dados do grupo (só membros leem)
-//   groups/{gid}/members/{uid}        quem participa e com qual papel
-//   groups/{gid}/plans/{id}           planilhas de treino
-//   groups/{gid}/records/{id}         ficha do aluno (resultado, advertência, comportamento, nota)
-//   groups/{gid}/posts/{id}           chat do grupo
-//   groupCodes/{code}                 código de convite -> grupo (+ papel que ele concede)
-//   groupSecrets/{gid}                código de convite de professores (só o dono lê)
-//   events/{id}                       calendário de competições cadastradas pelos professores
-//
-// A participação em um grupo é decidida SOMENTE pelo documento
-// groups/{gid}/members/{uid}; o campo groupIds do perfil é só um atalho do app.
+// O papel de cada pessoa (admin, professor, aluno) vem do token de login e só pode
+// ser definido pelas funções do servidor (functions/index.js). Contas, senhas,
+// grupos e participantes são criados SOMENTE pelo servidor.
+// Quem está com a senha temporária (mustChange) não lê nem grava nada além do próprio perfil.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -22,12 +13,19 @@ service cloud.firestore {
     // ---------- funções ----------
     function signedIn() { return request.auth != null; }
     function me() { return request.auth.uid; }
-    function profile() { return get(/databases/$(database)/documents/profiles/$(me())); }
-    function hasProfile() { return exists(/databases/$(database)/documents/profiles/$(me())); }
+    function role() { return request.auth.token.role; }
+    function active() {
+      return signedIn() && request.auth.token.mustChange != true
+        && request.auth.token.role in ['admin', 'professor', 'aluno'];
+    }
+    function isAdmin() { return active() && role() == 'admin'; }
+    function isProf() { return active() && role() == 'professor'; }
 
     function memberPath(gid, uid) { return /databases/$(database)/documents/groups/$(gid)/members/$(uid); }
-    function isMember(gid) { return signedIn() && exists(memberPath(gid, me())); }
-    function isCoach(gid) { return isMember(gid) && get(memberPath(gid, me())).data.role == 'professor'; }
+    function isMember(gid) { return active() && exists(memberPath(gid, me())); }
+    function isCoach(gid) {
+      return isProf() && exists(memberPath(gid, me())) && get(memberPath(gid, me())).data.role == 'professor';
+    }
     function isStudentOf(gid, uid) {
       return exists(memberPath(gid, uid)) && get(memberPath(gid, uid)).data.role == 'aluno';
     }
@@ -42,101 +40,53 @@ service cloud.firestore {
       return v is int && v > request.time.toMillis() - 600000 && v < request.time.toMillis() + 600000;
     }
 
-    // ---------- perfis ----------
+    // ---------- perfis (escritos só pelo servidor) ----------
     match /profiles/{uid} {
-      allow read, delete: if signedIn() && me() == uid;
-      allow create: if signedIn() && me() == uid
-        && request.resource.data.keys().hasOnly(['name', 'role', 'groupIds', 'createdAt'])
-        && str(request.resource.data.name, 1, 60)
-        && request.resource.data.role in ['professor', 'aluno']
-        && request.resource.data.groupIds == []
-        && request.resource.data.createdAt is int;
-      allow update: if signedIn() && me() == uid
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'groupIds'])
-        && str(request.resource.data.name, 1, 60)
-        && request.resource.data.groupIds is list
-        && request.resource.data.groupIds.size() <= 30;
+      allow read: if signedIn() && (me() == uid || isAdmin());
+      allow write: if false;
     }
 
-    // ---------- códigos de convite ----------
-    match /groupCodes/{code} {
-      // Só dá para buscar um código conhecido; listar todos os códigos é proibido.
-      allow get: if signedIn();
-      allow list: if false;
-      // Só o dono do grupo cria códigos, e eles precisam bater com o grupo.
-      allow create: if signedIn()
-        && code.matches('^[A-Z0-9]{6}$')
-        && request.resource.data.keys().hasOnly(['groupId', 'role'])
-        && request.resource.data.groupId is string
-        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.ownerId == me()
-        && (
-          (request.resource.data.role == 'aluno'
-            && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.groupId)).data.code == code)
-          || (request.resource.data.role == 'professor'
-            && getAfter(/databases/$(database)/documents/groupSecrets/$(request.resource.data.groupId)).data.coachCode == code)
-        );
-      allow update, delete: if false;
-    }
-
-    match /groupSecrets/{gid} {
-      allow read: if signedIn() && groupOwner(gid) == me();
-      allow create: if signedIn()
-        && getAfter(/databases/$(database)/documents/groups/$(gid)).data.ownerId == me()
-        && request.resource.data.keys().hasOnly(['coachCode'])
-        && request.resource.data.coachCode.matches('^[A-Z0-9]{6}$');
-      allow update, delete: if false;
-    }
-
-    // ---------- grupos ----------
-    match /groups/{gid} {
-      allow read: if isMember(gid);
-      allow create: if signedIn() && hasProfile()
-        && profile().data.role == 'professor'
-        && request.resource.data.keys().hasOnly(['name', 'kind', 'city', 'desc', 'ownerId', 'code', 'createdAt'])
-        && request.resource.data.ownerId == me()
-        && str(request.resource.data.name, 1, 60)
-        && request.resource.data.kind in ['Escolinha', 'Associação', 'Equipe', 'Clube']
-        && optStr(request.resource.data.city, 60)
-        && optStr(request.resource.data.desc, 400)
+    // ---------- aparelhos que recebem notificação ----------
+    match /pushTokens/{token} {
+      allow create, update: if active()
+        && request.resource.data.keys().hasOnly(['uid', 'createdAt', 'ua'])
+        && request.resource.data.uid == me()
+        && (resource == null || resource.data.uid == me())
         && request.resource.data.createdAt is int
-        && request.resource.data.code.matches('^[A-Z0-9]{6}$')
-        // o código de alunos e o segredo de professores são criados no mesmo lote
-        && getAfter(/databases/$(database)/documents/groupCodes/$(request.resource.data.code)).data.groupId == gid
-        && getAfter(/databases/$(database)/documents/groupCodes/$(request.resource.data.code)).data.role == 'aluno'
-        && getAfter(/databases/$(database)/documents/groupSecrets/$(gid)).data.coachCode is string;
-      allow update: if signedIn() && resource.data.ownerId == me()
+        && optStr(request.resource.data.ua, 200)
+        && token.size() < 400;
+      allow delete: if signedIn() && resource.data.uid == me();
+      allow read: if false;
+    }
+
+    // ---------- grupos (criados pelo servidor) ----------
+    match /groups/{gid} {
+      allow read: if isMember(gid) || isAdmin();
+      allow create, delete: if false;
+      allow update: if active() && resource.data.ownerId == me()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'kind', 'city', 'desc'])
         && str(request.resource.data.name, 1, 60)
         && request.resource.data.kind in ['Escolinha', 'Associação', 'Equipe', 'Clube']
         && optStr(request.resource.data.city, 60)
         && optStr(request.resource.data.desc, 400);
-      allow delete: if false;
 
-      // ---- participantes ----
+      // ---- participantes (só o servidor coloca e tira) ----
       match /members/{uid} {
+        allow read: if isMember(gid) || isAdmin();
+        allow write: if false;
+      }
+
+      // ---- avisos do professor para o grupo ----
+      match /avisos/{aid} {
         allow read: if isMember(gid);
-        allow create: if signedIn() && me() == uid && hasProfile()
-          && request.resource.data.keys().hasOnly(['uid', 'name', 'role', 'code', 'joinedAt'])
-          && request.resource.data.uid == uid
-          && str(request.resource.data.name, 1, 60)
-          && request.resource.data.role == profile().data.role
-          && request.resource.data.joinedAt is int
-          && (
-            // dono entrando no grupo que acabou de criar
-            (request.resource.data.code == '' && request.resource.data.role == 'professor'
-              && getAfter(/databases/$(database)/documents/groups/$(gid)).data.ownerId == me())
-            // qualquer pessoa com o código certo para o seu papel
-            || (request.resource.data.code is string
-              && request.resource.data.code.matches('^[A-Z0-9]{6}$')
-              && get(/databases/$(database)/documents/groupCodes/$(request.resource.data.code)).data.groupId == gid
-              && get(/databases/$(database)/documents/groupCodes/$(request.resource.data.code)).data.role == request.resource.data.role)
-          );
-        // a pessoa só pode mudar o próprio nome
-        allow update: if signedIn() && me() == uid
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name'])
-          && str(request.resource.data.name, 1, 60);
-        // sair do grupo, ou o dono remover alguém
-        allow delete: if signedIn() && (me() == uid || groupOwner(gid) == me());
+        allow create: if isCoach(gid)
+          && request.resource.data.keys().hasOnly(['authorId', 'title', 'text', 'ts'])
+          && request.resource.data.authorId == me()
+          && str(request.resource.data.title, 1, 100)
+          && optStr(request.resource.data.text, 2000)
+          && recentMillis(request.resource.data.ts);
+        allow update: if false;
+        allow delete: if isCoach(gid) && (resource.data.authorId == me() || groupOwner(gid) == me());
       }
 
       // ---- planilhas de treino ----
@@ -152,19 +102,20 @@ service cloud.firestore {
 
         function validPlan() {
           let d = request.resource.data;
-          return d.keys().hasOnly(['coachId', 'title', 'weekStart', 'target', 'notes', 'rows', 'createdAt'])
+          return d.keys().hasOnly(['coachId', 'title', 'weekStart', 'target', 'notes', 'rows', 'createdAt', 'notified'])
             && str(d.title, 1, 80)
             && optDate(d.weekStart)
             && optStr(d.notes, 600)
             && d.rows is list && d.rows.size() >= 1 && d.rows.size() <= 40
             && d.createdAt is int
+            && (!('notified' in d) || d.notified == resource.data.notified)
             && (d.target == 'all' || (d.target is string && isStudentOf(gid, d.target)));
         }
       }
 
       // ---- ficha do aluno ----
       match /records/{rid} {
-        allow read: if (signedIn() && resource.data.studentId == me()) || isCoach(gid);
+        allow read: if (active() && resource.data.studentId == me()) || isCoach(gid);
         allow create: if isCoach(gid) && validRecord();
         // só advertências mudam depois de criadas: marcar cumprida / reabrir
         allow update: if isCoach(gid)
@@ -213,10 +164,23 @@ service cloud.firestore {
       }
     }
 
+    // ---------- avisos do administrador para todo mundo ----------
+    match /avisosGerais/{aid} {
+      allow read: if active();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(['authorId', 'title', 'text', 'ts'])
+        && request.resource.data.authorId == me()
+        && str(request.resource.data.title, 1, 100)
+        && optStr(request.resource.data.text, 2000)
+        && recentMillis(request.resource.data.ts);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
     // ---------- competições ----------
     match /events/{eid} {
-      allow read: if signedIn();
-      allow create: if signedIn() && hasProfile() && profile().data.role == 'professor'
+      allow read: if active();
+      allow create: if (isProf() || isAdmin())
         && request.resource.data.keys().hasOnly(['name', 'sport', 'distance', 'startDate', 'endDate', 'city', 'state',
              'organizer', 'base', 'country', 'scope', 'url', 'note', 'addedBy', 'createdAt'])
         && request.resource.data.addedBy == me()
@@ -235,7 +199,7 @@ service cloud.firestore {
         && optStr(request.resource.data.note, 300)
         && request.resource.data.createdAt is int;
       allow update: if false;
-      allow delete: if signedIn() && resource.data.addedBy == me();
+      allow delete: if active() && (resource.data.addedBy == me() || isAdmin());
     }
 
     // qualquer outra coisa: negado

@@ -8,7 +8,7 @@ var BEH={otimo:['Ótimo','ok'],bom:['Bom','ok'],regular:['Regular','amber'],ruim
 var KINDS=['Escolinha','Associação','Equipe','Clube'];
 var TOPICS={geral:['💬','Geral','Avisos e conversa livre do grupo.'],competicoes:['🏁','Competições','Provas, inscrições, viagens e resultados. Dá para compartilhar uma competição do calendário.'],treinos:['📋','Treinos','Dúvidas sobre planilhas, feedback e ajustes de treino.'],comportamento:['🙂','Comportamento','Combinados de conduta, disciplina e convivência. Evite expor um aluno na frente da turma: registros individuais ficam na ficha do aluno.']};
 
-var S={uid:null,me:null,profiles:{},groups:{},members:{},plans:[],records:[],events:[],posts:[],login:false,secrets:{},
+var S={uid:null,me:null,profiles:{},groups:{},members:{},plans:[],records:[],events:[],posts:[],avisos:[],avisosGerais:[],allProfiles:{},allGroups:{},login:false,mustChange:false,
   tab:'inicio',gsel:null,asel:null,agrp:null,fsub:'resultado',ev:{scope:'todas',sport:'todas',level:'base',state:'todas',q:'',past:false},tgrp:'todas',gate:null,ready:false};
 var db=null,auth=null;
 
@@ -38,10 +38,10 @@ function fmt(iso){if(!iso)return '';return pd(iso).toLocaleDateString('pt-BR',{d
 function fmtShort(iso){if(!iso)return '';return pd(iso).toLocaleDateString('pt-BR',{day:'2-digit',month:'short'}).replace(/\./g,'')}
 function daysUntil(iso){var t=pd(todayISO());return Math.round((pd(iso)-t)/864e5)}
 function nid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,7)}
-function mkcode(){var c='ABCDEFGHJKLMNPQRSTUVWXYZ23456789',s='';for(var i=0;i<6;i++)s+=c[Math.floor(Math.random()*c.length)];return s}
 function nameOf(id){var p=S.profiles[id];return (p&&p.name)||'Ex-participante'}
 function initials(n){return String(n||'?').trim().split(/\s+/).slice(0,2).map(function(x){return x[0]||''}).join('').toUpperCase()||'?'}
 function isCoach(){return !!(S.me&&S.me.role==='professor')}
+function isAdmin(){return !!(S.me&&S.me.role==='admin')}
 function myGids(){return (S.me&&S.me.groupIds)||[]}
 function myGroups(){return myGids().filter(function(g){return S.groups[g]}).map(function(g){return Object.assign({id:g},S.groups[g])})}
 function membersOf(gid,role){return Object.keys(S.profiles).filter(function(id){var p=S.profiles[id];return (p.groupIds||[]).indexOf(gid)>=0&&(!role||p.role===role)})}
@@ -100,17 +100,13 @@ var errShown=false;
 function onErr(e){if(S.leaving)return;console.error(e);if(!errShown){errShown=true;toast('Falha ao carregar alguns dados. Recarregue a página.')}}
 function snapMap(snap){var o={};snap.docs.forEach(function(d){o[d.id]=d.data()});return o}
 function snapList(snap,gid){return snap.docs.map(function(d){var o=Object.assign({id:d.id},d.data());if(gid)o.groupId=gid;return o})}
-var subs={},parts={plans:{},records:{},posts:{}},fsEvents=[],staticEvents=[];
+var subs={},parts={plans:{},records:{},posts:{},avisos:{}},fsEvents=[],staticEvents=[];
 function gpath(gid,sub){return 'groups/'+gid+(sub?'/'+sub:'')}
 function startSubs(){
   var lastMe='';
-  db.doc('profiles/'+S.uid).onSnapshot({includeMetadataChanges:true},function(s){
-    /* com o cache offline o perfil chega duas vezes (aparelho e servidor): só redesenha se mudou,
-       para não apagar o que a pessoa está digitando na tela de criar perfil */
-    /* enquanto a gravação do perfil (ex.: entrar/criar grupo) não foi confirmada pelo servidor,
-       não começa a ler o grupo novo: o servidor ainda negaria a leitura */
-    S.mePending=s.metadata.hasPendingWrites;
-    var key=(s.exists?JSON.stringify(s.data()):'-')+(S.mePending?'*':'');
+  db.doc('profiles/'+S.uid).onSnapshot(function(s){
+    /* com o cache offline o perfil pode chegar duas vezes (aparelho e servidor): só redesenha se mudou */
+    var key=s.exists?JSON.stringify(s.data()):'-';
     if(S.ready&&key===lastMe)return;
     lastMe=key;
     S.me=s.exists?s.data():null;S.ready=true;
@@ -118,6 +114,7 @@ function startSubs(){
     syncSubs();schedule();
   },function(e){if(S.leaving)return;console.error(e);S.gate='Não foi possível carregar seu perfil. Recarregue a página.';render()});
   db.collection('events').onSnapshot(function(s){fsEvents=snapList(s);mergeEvents();schedule()},onErr);
+  db.collection('avisosGerais').orderBy('ts','desc').limit(20).onSnapshot(function(s){S.avisosGerais=snapList(s);schedule()},onErr);
   fetch('data/eventos.json',{cache:'no-cache'}).then(function(r){return r.ok?r.json():[]}).then(function(list){
     staticEvents=(Array.isArray(list)?list:[]).map(function(e){e.url=httpsOnly(e.url);return e});mergeEvents();schedule();
   }).catch(function(e){console.error(e)});
@@ -125,16 +122,16 @@ function startSubs(){
 function mergeEvents(){S.events=staticEvents.concat(fsEvents)}
 function collect(){
   function flat(o){return Object.keys(o).reduce(function(a,k){return a.concat(o[k])},[])}
-  S.plans=flat(parts.plans);S.records=flat(parts.records);S.posts=flat(parts.posts);
+  S.plans=flat(parts.plans);S.records=flat(parts.records);S.posts=flat(parts.posts);S.avisos=flat(parts.avisos);
   var prof={};
   Object.keys(S.members).forEach(function(gid){
     var mem=S.members[gid];
     Object.keys(mem).forEach(function(uid){
-      var p=prof[uid]||(prof[uid]={name:mem[uid].name,role:mem[uid].role,groupIds:[]});
+      var m=mem[uid],p=prof[uid]||(prof[uid]={name:m.name,role:m.role,username:m.username,disabled:!!m.disabled,groupIds:[]});
       p.groupIds.push(gid);
     });
   });
-  if(S.me)prof[S.uid]=Object.assign({},prof[S.uid]||{},{name:S.me.name,role:S.me.role,groupIds:myGids()});
+  if(S.me)prof[S.uid]=Object.assign({},prof[S.uid]||{},{name:S.me.name,role:S.me.role,username:S.me.username,groupIds:myGids()});
   S.profiles=prof;
 }
 var pending={};
@@ -143,8 +140,8 @@ function lostGroup(gid){
     if(S.leaving)return;
     if(!(e&&e.code==='permission-denied')){onErr(e);return}
     if(pending[gid])return;
-    /* Pode ser só um atraso (o grupo acabou de ser criado/aceito no servidor) ou a pessoa
-       realmente saiu/foi removida. Para tudo deste grupo, espera e confere. */
+    /* Pode ser só um atraso (o servidor acabou de colocar a pessoa no grupo) ou a pessoa foi removida:
+       para tudo deste grupo, espera e tenta de novo. */
     pending[gid]=true;
     Object.keys(subs).forEach(function(k){if(k.split('|')[1]===gid){try{subs[k]()}catch(x){}delete subs[k]}});
     setTimeout(function(){
@@ -155,8 +152,7 @@ function lostGroup(gid){
       }).catch(function(){
         delete pending[gid];
         delete S.groups[gid];delete S.members[gid];
-        ['plans','records','posts'].forEach(function(kind){Object.keys(parts[kind]).forEach(function(k){if(k.split('|')[1]===gid)delete parts[kind][k]})});
-        if(myGids().indexOf(gid)>=0)db.doc('profiles/'+S.uid).update({groupIds:firebase.firestore.FieldValue.arrayRemove(gid)}).catch(function(){});
+        ['plans','records','posts','avisos'].forEach(function(kind){Object.keys(parts[kind]).forEach(function(k){if(k.split('|')[1]===gid)delete parts[kind][k]})});
         collect();schedule();
       });
     },1500);
@@ -164,11 +160,14 @@ function lostGroup(gid){
 }
 function syncSubs(){
   var want={};
-  if(S.me){
+  if(S.me&&isAdmin()){
+    want['admin|profiles']=function(){return db.collection('profiles').onSnapshot(function(s){S.allProfiles=snapMap(s);schedule()},onErr)};
+    want['admin|groups']=function(){return db.collection('groups').onSnapshot(function(s){S.allGroups=snapMap(s);schedule()},onErr)};
+  }
+  if(S.me&&!isAdmin()){
     var coach=isCoach(),uid=S.uid;
     myGids().forEach(function(gid){
       if(pending[gid])return;
-      if(S.mePending&&navigator.onLine&&!subs['g|'+gid])return; /* grupo novo ainda não confirmado */
       var err=lostGroup(gid);
       want['g|'+gid]=function(){return db.doc(gpath(gid)).onSnapshot(function(s){if(s.exists)S.groups[gid]=s.data();else delete S.groups[gid];schedule()},err)};
       want['m|'+gid]=function(){return db.collection(gpath(gid,'members')).onSnapshot(function(s){S.members[gid]=snapMap(s);collect();schedule()},err)};
@@ -182,13 +181,14 @@ function syncSubs(){
         into('records','rc|'+gid,function(){return db.collection(gpath(gid,'records')).where('studentId','==',uid)});
       }
       into('posts','po|'+gid,function(){return db.collection(gpath(gid,'posts')).orderBy('ts','desc').limit(300)});
+      into('avisos','av|'+gid,function(){return db.collection(gpath(gid,'avisos')).orderBy('ts','desc').limit(50)});
     });
   }
   Object.keys(subs).forEach(function(k){
     if(!want[k]){
       try{subs[k]()}catch(e){}
       delete subs[k];
-      ['plans','records','posts'].forEach(function(kind){delete parts[kind][k]});
+      ['plans','records','posts','avisos'].forEach(function(kind){delete parts[kind][k]});
       var gid=k.split('|')[1];
       if(k.indexOf('g|')===0)delete S.groups[gid];
       if(k.indexOf('m|')===0)delete S.members[gid];
@@ -198,6 +198,127 @@ function syncSubs(){
   collect();
 }
 function banner(t){var b=$('#banner');b.textContent='';if(t)b.append(h('div',{class:'banner'},t))}
+/* ---------- servidor (Cloud Functions) ---------- */
+function call(name,data){return fx.httpsCallable(name)(data||{}).then(function(r){return r.data})}
+async function callSafe(name,data,btn){
+  if(btn)btn.disabled=true;
+  try{return await call(name,data)}
+  catch(e){
+    console.error(e);
+    var m=e&&e.message||'';
+    toast(m&&!/^(internal|INTERNAL)$/.test(m)&&e.code!=='functions/internal'?m:'Não foi possível concluir. Confira a conexão e tente de novo.');
+    return null;
+  }finally{if(btn)btn.disabled=false}
+}
+/* avisa as pessoas certas depois de gravar algo (o servidor confere tudo) */
+function notify(tipo,id,groupId){call('notificar',{tipo:tipo,id:id,groupId:groupId||null}).catch(function(e){console.warn('notificar',e&&e.message)})}
+function appUrl(){return location.origin+location.pathname.replace(/index\.html$/,'')}
+/* mostra usuário e senha temporária para o professor/admin entregar */
+function credModal(titulo,nome,usuario,senha){
+  var txt='TriConecta\nAcesse: '+appUrl()+'\nUsuário: '+usuario+'\nSenha temporária: '+senha+'\nNo primeiro acesso você vai criar sua própria senha.';
+  var m;
+  var body=h('div',{class:'stack'},
+    h('p',null,'Entregue estes dados para ',h('b',null,nome),'. A senha temporária aparece só agora; no primeiro acesso a pessoa cria a própria senha.'),
+    h('div',{class:'card',style:'background:var(--brand-soft)'},
+      h('div',{class:'muted small'},'Usuário'),h('div',{class:'code',style:'margin:2px 0 10px'},usuario),
+      h('div',{class:'muted small'},'Senha temporária'),h('div',{class:'code',style:'margin-top:2px'},senha)),
+    h('div',{class:'row'},
+      h('button',{class:'btn pri',onclick:function(){copyText(txt,'Dados de acesso copiados.')}},'📋 Copiar dados'),
+      h('a',{class:'btn',href:'https://wa.me/?text='+encodeURIComponent(txt),target:'_blank',rel:'noopener noreferrer'},'💬 Enviar por WhatsApp')),
+    h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Pronto')));
+  m=modal(titulo,body);
+}
+function copyText(t,ok){try{navigator.clipboard.writeText(t).then(function(){toast(ok||'Copiado.')},function(){toast('Não consegui copiar. Selecione e copie manualmente.')})}catch(e){toast('Não consegui copiar.')}}
+function usuarioSugerido(nome){
+  var s=String(nome||'').normalize('NFD').replace(/[̀-ͯ]/g,'').toLowerCase().replace(/[^a-z0-9 ]/g,'').trim().split(/\s+/);
+  if(!s[0])return '';
+  return (s.length>1?s[0]+'.'+s[s.length-1]:s[0]).slice(0,30);
+}
+/* formulário de nova conta (aluno ou professor) */
+function newAccountModal(kind,groupId){
+  var m,nome=h('input',{type:'text',maxlength:'60',placeholder:'Nome completo'}),user=h('input',{type:'text',maxlength:'30',placeholder:'ex.: ana.souza',autocapitalize:'none',autocomplete:'off',spellcheck:'false'});
+  var touched=false;
+  nome.addEventListener('input',function(){if(!touched)user.value=usuarioSugerido(nome.value)});
+  user.addEventListener('input',function(){touched=true;user.value=user.value.toLowerCase().replace(/\s/g,'')});
+  var gsel=null;
+  if(kind==='aluno'){
+    var gs=myGroups();
+    gsel=sel(gs.map(function(g){return [g.id,g.name]}),groupId||(gs[0]&&gs[0].id),{'aria-label':'Grupo'});
+  }
+  var go=h('button',{class:'btn pri',onclick:async function(){
+    var n=nome.value.trim(),u=user.value.trim();
+    if(n.length<2){toast('Digite o nome.');return}
+    if(!/^[a-z0-9][a-z0-9._-]{2,29}$/.test(u)){toast('Usuário: de 3 a 30 letras minúsculas, números, ponto, hífen ou _.');return}
+    var r=await callSafe(kind==='aluno'?'criarAluno':'criarProfessor',kind==='aluno'?{nome:n,usuario:u,groupId:gsel.value}:{nome:n,usuario:u},go);
+    if(r){m.close();credModal(kind==='aluno'?'Aluno criado':'Professor criado',n,r.usuario,r.senha)}
+  }},kind==='aluno'?'Criar aluno':'Criar professor');
+  var body=h('div',{class:'stack'},fld('Nome',nome),fld('Usuário (para entrar no app)',user),gsel&&fld('Grupo',gsel),
+    h('p',{class:'muted small'},'O sistema gera uma senha temporária. No primeiro acesso a pessoa cria a própria senha.'),
+    h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go));
+  m=modal(kind==='aluno'?'Novo aluno':'Novo professor',body);
+}
+/* ações sobre uma conta: redefinir senha, ativar/desativar, renomear, excluir */
+function accountActions(uid,p,after){
+  var nm=p.name||'esta pessoa';
+  return h('div',{class:'row'},
+    h('button',{class:'btn sm',onclick:function(e){var b=e.currentTarget;confirmBox('Gerar uma nova senha temporária para '+nm+'? A senha atual deixa de funcionar e a pessoa é desconectada.','Redefinir',async function(){
+      var r=await callSafe('redefinirSenha',{uid:uid},b);if(r)credModal('Senha redefinida',nm,r.usuario,r.senha)})}},'🔑 Redefinir senha'),
+    h('button',{class:'btn sm',onclick:function(e){var b=e.currentTarget;
+      var mm,inp=h('input',{type:'text',value:p.name||'',maxlength:'60'});
+      mm=modal('Alterar nome',h('div',{class:'stack'},fld('Nome',inp),h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){mm.close()}},'Cancelar'),
+        h('button',{class:'btn pri',onclick:async function(ev){if(await callSafe('atualizarNome',{uid:uid,nome:inp.value},ev.currentTarget)){mm.close();toast('Nome alterado.')}}},'Salvar'))))}},'✏️ Nome'),
+    h('button',{class:'btn sm'+(p.disabled?'':' danger'),onclick:function(e){var b=e.currentTarget;
+      confirmBox(p.disabled?'Reativar o acesso de '+nm+'?':'Desativar o acesso de '+nm+'? A pessoa não consegue mais entrar até ser reativada.',p.disabled?'Reativar':'Desativar',async function(){
+        if(await callSafe('definirAtivo',{uid:uid,ativo:!!p.disabled},b))toast(p.disabled?'Acesso reativado.':'Acesso desativado.')})}},p.disabled?'✅ Reativar':'⛔ Desativar'),
+    h('button',{class:'btn sm danger',onclick:function(e){var b=e.currentTarget;confirmBox('Excluir a conta de '+nm+' para sempre? Os registros antigos ficam na ficha como "Ex-participante".','Excluir',async function(){
+      if(await callSafe('excluirUsuario',{uid:uid},b)){toast('Conta excluída.');if(after)after()}})}},'🗑 Excluir'));
+}
+/* avisos */
+function avisoModal(groupId){
+  var m,t=h('input',{type:'text',maxlength:'100',placeholder:'Ex.: Treino de sábado cancelado'}),x=h('textarea',{maxlength:'2000',placeholder:'Escreva o aviso'});
+  var checks=[],sec=null;
+  if(!isAdmin()){
+    var gs=myGroups().filter(function(g){var me=S.members[g.id]&&S.members[g.id][S.uid];return me&&me.role==='professor'});
+    sec=h('div',null,h('div',{class:'muted small',style:'font-weight:600;margin-bottom:4px'},'Enviar para'),gs.map(function(g){
+      var cb=h('input',{type:'checkbox'});cb.checked=!groupId||groupId===g.id;checks.push([g.id,cb]);
+      return h('label',{class:'row small',style:'margin:3px 0'},cb,g.name)}));
+  }
+  var go=h('button',{class:'btn pri',onclick:async function(){
+    var title=t.value.trim(),text=x.value.trim();
+    if(!title){toast('Dê um título ao aviso.');return}
+    go.disabled=true;
+    try{
+      if(isAdmin()){
+        var ref=db.collection('avisosGerais').doc();
+        await ref.set({authorId:S.uid,title:title,text:text,ts:Date.now()});notify('aviso-geral',ref.id);
+      }else{
+        var alvo=checks.filter(function(c){return c[1].checked}).map(function(c){return c[0]});
+        if(!alvo.length){toast('Escolha pelo menos um grupo.');go.disabled=false;return}
+        var b=db.batch(),ids=[];
+        alvo.forEach(function(gid){var r=db.collection(gpath(gid,'avisos')).doc();ids.push([gid,r.id]);b.set(r,{authorId:S.uid,title:title,text:text,ts:Date.now()})});
+        await b.commit();ids.forEach(function(p){notify('aviso',p[1],p[0])});
+      }
+      m.close();toast('Aviso enviado.');
+    }catch(e){console.error(e);toast('Não foi possível enviar o aviso.');go.disabled=false}
+  }},'📢 Enviar aviso');
+  var body=h('div',{class:'stack'},fld('Título',t),fld('Mensagem',x),sec,
+    h('p',{class:'muted small'},isAdmin()?'Vai para todos os professores e alunos do TriConecta, com notificação.':'Os participantes recebem uma notificação no celular.'),
+    h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go));
+  m=modal(isAdmin()?'Aviso para todos':'Novo aviso',body);
+}
+function avisosList(list,max,canDelete){
+  var c=h('div',{class:'list'});
+  if(!list.length)c.append(h('div',{class:'empty'},'Nenhum aviso por enquanto.'));
+  list.slice(0,max||50).forEach(function(a){
+    var g=a.groupId&&S.groups[a.groupId];
+    c.append(h('div',{class:'post'},h('div',{class:'row between'},h('b',null,'📢 '+a.title),h('span',{class:'small muted'},new Date(a.ts).toLocaleString('pt-BR',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}))),
+      h('div',{class:'small muted'},a.groupId?(g?g.name:'Grupo')+' · '+nameOf(a.authorId):'Aviso geral do TriConecta'),
+      a.text&&h('p',null,a.text),
+      canDelete&&canDelete(a)&&h('div',{class:'row end'},h('button',{class:'btn sm danger',onclick:function(){confirmBox('Apagar este aviso?','Apagar',function(){safe(function(){return db.doc(a.groupId?gpath(a.groupId,'avisos/'+a.id):'avisosGerais/'+a.id).delete()})})}},'Apagar'))));
+  });
+  return c;
+}
+function allAvisos(){return (S.avisos||[]).concat(S.avisosGerais||[]).sort(function(a,b){return b.ts-a.ts})}
 
 /* ---------- screens ---------- */
 function render(){
@@ -207,11 +328,13 @@ function render(){
   if(in0)keep={v:in0.value,f:document.activeElement===in0,s:in0.selectionStart};
   root.textContent='';
   if(S.gate){root.append(gateView(S.gate));return}
-  if(S.login){root.append(loginView());return}
+  /* telas de login e de troca de senha são montadas uma vez, para não perder o que foi digitado */
+  if(S.login){if(!S.loginEl)S.loginEl=loginView();root.append(S.loginEl);return}
+  S.loginEl=null;
+  if(S.mustChange){if(!S.pwEl)S.pwEl=changePasswordView();root.append(S.pwEl);return}
+  S.pwEl=null;
   if(!S.ready){root.append(h('div',{class:'center muted'},'Carregando…'));return}
-  /* a tela de criar perfil é montada uma vez e reaproveitada, para não perder o que foi digitado */
-  if(!S.me){if(!S.onbEl)S.onbEl=onboarding();root.append(S.onbEl);return}
-  S.onbEl=null;
+  if(!S.me){root.append(gateView('Sua conta ainda não está configurada. Fale com seu professor ou com o administrador.',true));return}
   root.append(header(),h('main',{id:'view',class:'view'},currentView()));
   var log=$('#chatlog');
   if(log){
@@ -220,22 +343,28 @@ function render(){
     if(inn&&keep){inn.value=keep.v;if(keep.v){inn.style.height='auto';inn.style.height=Math.min(inn.scrollHeight,120)+'px'}if(keep.f){inn.focus();try{inn.setSelectionRange(keep.s,keep.s)}catch(e){}}}
   }
 }
-function gateView(msg){
-  return h('div',{class:'center'},h('div',{class:'brand',style:'justify-content:center;margin-bottom:12px'},h('i',null,h('b'),h('b'),h('b')),'TriConecta'),h('p',null,msg));
+function gateView(msg,withLogout){
+  return h('div',{class:'center'},h('div',{class:'brand',style:'justify-content:center;margin-bottom:12px'},h('i',null,h('b'),h('b'),h('b')),'TriConecta'),h('p',null,msg),
+    withLogout&&h('button',{class:'btn',onclick:logout},'Sair da conta'));
 }
+function roleLabel(r){return r==='admin'?'Admin':r==='professor'?'Professor':'Aluno'}
 function header(){
-  var tabs=[['inicio','🏠','Início'],['grupos','👥','Grupos'],['treinos','📋','Treinos'],
+  var tabs;
+  if(isAdmin())tabs=[['painel','🛠️','Painel'],['competicoes','🏁','Competições']];
+  else tabs=[['inicio','🏠','Início'],['grupos','👥','Grupos'],['treinos','📋','Treinos'],
     [isCoach()?'alunos':'ficha',isCoach()?'🧑‍🎓':'📒',isCoach()?'Alunos':'Minha ficha'],['competicoes','🏁','Competições']];
+  if(!tabs.some(function(t){return t[0]===S.tab}))S.tab=tabs[0][0];
   var nav=h('nav',{class:'tabs','aria-label':'Navegação'},tabs.map(function(t){
     return h('button',{class:S.tab===t[0]?'on':'','aria-current':S.tab===t[0]?'page':null,onclick:function(){S.tab=t[0];S.asel=null;render();window.scrollTo(0,0)}},h('span',{class:'ic'},t[1]),t[2]);
   }));
   return h('header',{class:'top'},h('div',{class:'top-in'},
     h('div',{class:'brand'},h('i',null,h('b'),h('b'),h('b')),'TriConecta'),
     h('div',{class:'spacer'}),nav,
-    h('button',{class:'chip',title:'Editar meu nome',onclick:editProfile},h('span',null,S.me.name),h('span',{class:'role'},isCoach()?'Professor':'Aluno'))));
+    h('button',{class:'chip',title:'Minha conta',onclick:editProfile},h('span',null,S.me.name),h('span',{class:'role'},roleLabel(S.me.role)))));
 }
 function currentView(){
   switch(S.tab){
+    case 'painel':return viewAdmin();
     case 'grupos':return viewGrupos();
     case 'treinos':return viewTreinos();
     case 'alunos':return viewAlunos();
@@ -244,37 +373,48 @@ function currentView(){
     default:return viewInicio();
   }
 }
-
-/* ---------- onboarding ---------- */
-function onboarding(){
-  var role=null;
-  var name=h('input',{type:'text',placeholder:'Ex.: Ana Souza',maxlength:'60','aria-label':'Seu nome',value:(auth.currentUser&&auth.currentUser.displayName||'').slice(0,60)});
-  var rp=h('button',{class:'role',type:'button'},h('b',null,'🏊🚴🏃 Sou professor'),h('span',{class:'muted small'},'Monto treinos, registro resultados e ocorrências.'));
-  var ra=h('button',{class:'role',type:'button'},h('b',null,'🧑‍🎓 Sou aluno'),h('span',{class:'muted small'},'Vejo meus treinos e minha ficha, entro no grupo da escolinha.'));
-  function pick(r){role=r;rp.classList.toggle('on',r==='professor');ra.classList.toggle('on',r==='aluno')}
-  rp.onclick=function(){pick('professor')};ra.onclick=function(){pick('aluno')};
-  var go=h('button',{class:'btn pri',onclick:async function(){
-    var n=name.value.trim();
-    if(!n){toast('Digite seu nome.');return}
-    if(!role){toast('Escolha professor ou aluno.');return}
-    go.disabled=true;
-    var ok=await safe(function(){return db.doc('profiles/'+S.uid).set({name:n,role:role,groupIds:[],createdAt:Date.now()})});
-    if(!ok)go.disabled=false;
-  }},'Entrar no TriConecta');
-  return h('div',{class:'view'},h('div',{class:'hero'},h('h1',null,'TriConecta'),h('p',null,'Professores e alunos de triathlon conectados: treinos, ocorrências, grupos e competições em um só lugar.')),
-    h('div',{class:'card stack',style:'margin-top:14px'},h('h2',null,'Criar meu perfil'),
-      fld('Seu nome',name),h('div',null,h('div',{class:'muted small',style:'margin-bottom:6px;font-weight:600'},'Eu sou…'),h('div',{class:'roles'},rp,ra)),
-      h('div',{class:'row between'},h('button',{class:'btn',onclick:logout},'Sair da conta'),go)),
-    h('p',{class:'muted small'},'Atenção: o papel (professor ou aluno) não pode ser trocado depois.'));
-}
 function editProfile(){
-  var m,name=h('input',{type:'text',value:S.me.name,maxlength:'60'});
-  var body=h('div',{class:'stack'},fld('Nome',name),h('p',{class:'muted small'},'Perfil: '+(isCoach()?'Professor':'Aluno')+'. Conta Google: '+((auth.currentUser&&auth.currentUser.email)||'—')+'.'),
-    h('div',{class:'row between'},h('button',{class:'btn danger',onclick:function(){m.close();logout()}},'Sair da conta'),h('div',{class:'row'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),
-    h('button',{class:'btn pri',onclick:async function(){var n=name.value.trim();if(!n)return;
-      if(await safe(function(){var b=db.batch();b.update(db.doc('profiles/'+S.uid),{name:n});
-        myGids().forEach(function(g){if(S.members[g]&&S.members[g][S.uid])b.update(db.doc(gpath(g,'members/'+S.uid)),{name:n})});return b.commit()}))m.close()}},'Salvar'))));
-  m=modal('Meu perfil',body);
+  var m;
+  var body=h('div',{class:'stack'},
+    h('div',null,h('div',{class:'muted small'},'Nome'),h('b',null,S.me.name)),
+    h('div',null,h('div',{class:'muted small'},'Usuário'),h('b',null,S.me.username||'—')),
+    h('div',null,h('div',{class:'muted small'},'Perfil'),h('b',null,roleLabel(S.me.role))),
+    pushStatusRow(),
+    h('p',{class:'muted small'},isAdmin()?'':'Para mudar seu nome, fale com seu professor ou com o administrador.'),
+    h('div',{class:'row between'},h('button',{class:'btn danger',onclick:function(){m.close();logout()}},'Sair da conta'),
+      h('div',{class:'row'},h('button',{class:'btn',onclick:function(){m.close();ownPasswordModal()}},'🔑 Trocar minha senha'),h('button',{class:'btn',onclick:function(){m.close()}},'Fechar'))));
+  m=modal('Minha conta',body);
+}
+function pwFields(){
+  var a=h('input',{type:'password',autocomplete:'new-password',maxlength:'64',placeholder:'Mínimo 8 caracteres, com letras e números'});
+  var b=h('input',{type:'password',autocomplete:'new-password',maxlength:'64',placeholder:'Repita a nova senha'});
+  return {a:a,b:b,check:function(){
+    if(a.value.length<8){toast('A senha precisa ter pelo menos 8 caracteres.');return null}
+    if(!/[A-Za-z]/.test(a.value)||!/[0-9]/.test(a.value)){toast('Use letras e números na senha.');return null}
+    if(a.value!==b.value){toast('As duas senhas não são iguais.');return null}
+    return a.value}};
+}
+function ownPasswordModal(){
+  var m,f=pwFields();
+  var go=h('button',{class:'btn pri',onclick:async function(){var p=f.check();if(!p)return;
+    if(await callSafe('trocarSenha',{novaSenha:p},go)){m.close();toast('Senha alterada.')}}},'Salvar nova senha');
+  m=modal('Trocar minha senha',h('div',{class:'stack'},fld('Nova senha',f.a),fld('Confirme a nova senha',f.b),h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go)));
+}
+function changePasswordView(){
+  var f=pwFields();
+  var go=h('button',{class:'btn pri',onclick:async function(){
+    var p=f.check();if(!p)return;
+    if(await callSafe('trocarSenha',{novaSenha:p},go)){
+      await auth.currentUser.getIdToken(true);
+      S.mustChange=false;toast('Senha criada! Bem-vindo(a) ao TriConecta.');
+      startSubs();render();
+    }}},'Criar minha senha');
+  var form=h('form',{class:'card stack',style:'margin-top:14px',onsubmit:function(e){e.preventDefault();go.click()}},
+    h('h2',null,'Crie sua senha'),
+    h('p',{class:'muted'},'Este é seu primeiro acesso (ou sua senha foi redefinida). Escolha uma senha só sua para continuar.'),
+    fld('Nova senha',f.a),fld('Confirme a nova senha',f.b),
+    h('div',{class:'row between'},h('button',{class:'btn',type:'button',onclick:logout},'Sair'),go));
+  return h('div',{class:'view'},h('div',{class:'hero'},h('h1',null,'TriConecta'),h('p',null,'Quase lá!')),form);
 }
 
 /* ---------- início ---------- */
@@ -298,16 +438,18 @@ function viewInicio(){
   var gs=myGroups();
   wrap.append(h('div',{class:'hero'},h('h1',null,'Olá, '+S.me.name.split(' ')[0]+'!'),
     h('p',null,isCoach()?'Seus alunos, treinos e ocorrências de hoje.':'Seus treinos, sua ficha e o que vem por aí.')));
+  var pc0=pushCard();if(pc0)wrap.append(pc0);
   var ic=installCard();if(ic)wrap.append(ic);
   if(!gs.length){
-    wrap.append(h('div',{class:'card stack'},h('h3',null,isCoach()?'Comece criando seu primeiro grupo':'Entre no grupo da sua escolinha'),
-      h('p',{class:'muted'},isCoach()?'Crie o grupo da escolinha ou associação e passe o código para os alunos.':'Peça o código de 6 letras ao seu professor.'),
-      h('div',{class:'row'},isCoach()&&h('button',{class:'btn pri',onclick:newGroup},'Criar grupo'),h('button',{class:'btn'+(isCoach()?'':' pri'),onclick:joinGroup},'Entrar com código'))));
+    wrap.append(h('div',{class:'card stack'},h('h3',null,isCoach()?'Comece criando seu primeiro grupo':'Você ainda não está em nenhum grupo'),
+      h('p',{class:'muted'},isCoach()?'Crie o grupo da escolinha ou associação e depois cadastre seus alunos.':'Seu professor vai colocar você no grupo da escolinha.'),
+      isCoach()&&h('div',{class:'row'},h('button',{class:'btn pri',onclick:newGroup},'Criar grupo'))));
   }else if(isCoach()){
     var alunos={};gs.forEach(function(g){membersOf(g.id,'aluno').forEach(function(id){alunos[id]=1})});
     var pend=pendingWarnings();
     wrap.append(h('div',{class:'grid g4'},stat(gs.length,'grupos'),stat(Object.keys(alunos).length,'alunos'),stat(pend.length,'advertências pendentes',pend.length?'warn':null),stat(plansForMe().length,'planilhas')));
-    wrap.append(h('div',{class:'row'},h('button',{class:'btn pri',onclick:function(){newPlan()}},'+ Nova planilha'),h('button',{class:'btn',onclick:function(){S.tab='alunos';render()}},'Registrar ocorrência'),h('button',{class:'btn',onclick:newGroup},'Criar grupo')));
+    wrap.append(h('div',{class:'row'},h('button',{class:'btn pri',onclick:function(){avisoModal()}},'📢 Novo aviso'),h('button',{class:'btn',onclick:function(){newPlan()}},'+ Nova planilha'),
+      h('button',{class:'btn',onclick:function(){newAccountModal('aluno')}},'+ Novo aluno'),h('button',{class:'btn',onclick:function(){S.tab='alunos';render()}},'Registrar ocorrência')));
     var pc=h('div',{class:'card'},h('h3',null,'Advertências para cumprir'));
     if(!pend.length)pc.append(h('div',{class:'empty'},'Nenhuma advertência pendente. 👏'));
     else pend.slice(0,6).forEach(function(r){pc.append(h('div',{class:'rec'},h('div',{class:'d'},fmtShort(r.date)),h('div',{class:'b'},h('b',null,nameOf(r.studentId)),' — '+r.reason,h('div',{class:'small muted'},'Cumprir: '+r.penalty))))});
@@ -324,67 +466,46 @@ function viewInicio(){
     if(pl)pcard.append(planBody(pl));else pcard.append(h('div',{class:'empty'},'Seu professor ainda não publicou uma planilha.'));
     wrap.append(pcard);
   }
+  var av=allAvisos();
+  wrap.append(h('div',{class:'card'},h('div',{class:'row between'},h('h3',null,'📢 Avisos'),isCoach()&&gs.length&&h('button',{class:'btn sm',onclick:function(){avisoModal()}},'+ Novo aviso')),
+    avisosList(av,5,function(a){return a.authorId===S.uid})));
   var ev=upcomingEvents(3),ec=h('div',{class:'card'},h('div',{class:'row between'},h('h3',null,'Próximas competições'),h('button',{class:'btn sm',onclick:function(){S.tab='competicoes';render()}},'Ver todas')));
   if(!ev.length)ec.append(h('div',{class:'empty'},'Nenhuma competição cadastrada ainda.'));
-  ev.forEach(function(e){ec.append(h('div',{class:'rec'},h('div',{class:'d'},fmtShort(e.startDate)),h('div',{class:'b'},h('b',null,e.name),h('div',{class:'small muted'},[e.city,e.country].filter(Boolean).join(', ')+' · '+e.sport))))});
+  ev.forEach(function(e){ec.append(h('div',{class:'rec'},h('div',{class:'d'},fmtShort(e.startDate)),h('div',{class:'b'},h('b',null,e.name),h('div',{class:'small muted'},[e.city,e.country].filter(Boolean).join(', ')+' · '+e.sport),
+    h('div',{class:'row',style:'margin-top:4px'},calButtons(e)))))});
   wrap.append(ec);
   return wrap;
 }
-
 /* ---------- grupos ---------- */
 function newGroup(){
   var m,name=h('input',{type:'text',placeholder:'Ex.: Escolinha Tri Kids',maxlength:'60'}),kind=sel(KINDS,'Escolinha'),city=h('input',{type:'text',placeholder:'Cidade / UF',maxlength:'60'}),desc=h('textarea',{placeholder:'Sobre o grupo (opcional)',maxlength:'400'});
+  var go=h('button',{class:'btn pri',onclick:async function(){
+    if(name.value.trim().length<2){toast('Dê um nome ao grupo.');return}
+    var r=await callSafe('criarGrupo',{nome:name.value,kind:kind.value,city:city.value,desc:desc.value},go);
+    if(r){m.close();S.tab='grupos';S.gsel=r.groupId;S.gselWait=Date.now();render();toast('Grupo criado. Agora cadastre seus alunos.')}
+  }},'Criar grupo');
   var body=h('div',{class:'stack'},fld('Nome do grupo',name),h('div',{class:'formgrid'},fld('Tipo',kind),fld('Cidade',city)),fld('Descrição',desc),
-    h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),h('button',{class:'btn pri',onclick:async function(){
-      if(!name.value.trim()){toast('Dê um nome ao grupo.');return}
-      var gid=db.collection('groups').doc().id,ok=false,tries=0;
-      while(!ok&&tries<3){
-        tries++;
-        var code=mkcode(),coachCode=mkcode(),err=null;
-        try{
-          var b=db.batch();
-          b.set(db.doc(gpath(gid)),{name:name.value.trim(),kind:kind.value,city:city.value.trim(),desc:desc.value.trim(),ownerId:S.uid,code:code,createdAt:Date.now()});
-          b.set(db.doc('groupCodes/'+code),{groupId:gid,role:'aluno'});
-          b.set(db.doc('groupCodes/'+coachCode),{groupId:gid,role:'professor'});
-          b.set(db.doc('groupSecrets/'+gid),{coachCode:coachCode});
-          b.set(db.doc(gpath(gid,'members/'+S.uid)),{uid:S.uid,name:S.me.name,role:'professor',code:'',joinedAt:Date.now()});
-          b.update(db.doc('profiles/'+S.uid),{groupIds:firebase.firestore.FieldValue.arrayUnion(gid)});
-          await b.commit();ok=true;
-        }catch(e){err=e;console.error(e);if(!(e&&e.code==='permission-denied'))break}
-      }
-      if(!ok){toast('Não foi possível criar o grupo. Tente de novo.');return}
-      m.close();S.tab='grupos';S.gsel=gid;render();
-    }},'Criar grupo')));
+    h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go));
   m=modal('Novo grupo',body);
 }
-function joinGroup(){
-  var m,code=h('input',{type:'text',placeholder:'CÓDIGO',maxlength:'6',style:'text-transform:uppercase;letter-spacing:3px;font-weight:700'});
-  var body=h('div',{class:'stack'},fld('Código do grupo (6 caracteres)',code),
-    h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),h('button',{class:'btn pri',onclick:async function(){
-      var c=code.value.trim().toUpperCase();if(c.length!==6){toast('O código tem 6 caracteres.');return}
-      var found=null;
-      try{var snap=await db.doc('groupCodes/'+c).get();if(snap.exists)found=snap.data()}catch(e){console.error(e)}
-      if(!found){toast('Código não encontrado.');return}
-      if(found.role!==S.me.role){toast(found.role==='professor'?'Este é um código de professor. Peça o código de alunos.':'Este é o código de alunos. Professores entram com o código de professores, que o dono do grupo vê na página do grupo.');return}
-      var gid=found.groupId;
-      if(myGids().indexOf(gid)>=0&&S.groups[gid]){toast('Você já está nesse grupo.');m.close();return}
-      var ok=await safe(function(){
-        var b=db.batch();
-        b.set(db.doc(gpath(gid,'members/'+S.uid)),{uid:S.uid,name:S.me.name,role:S.me.role,code:c,joinedAt:Date.now()});
-        b.update(db.doc('profiles/'+S.uid),{groupIds:firebase.firestore.FieldValue.arrayUnion(gid)});
-        return b.commit();
-      });
-      if(ok){m.close();S.tab='grupos';S.gsel=gid;render();toast('Você entrou no grupo.')}
-    }},'Entrar')));
-  m=modal('Entrar em um grupo',body);
+function addExistingModal(gid){
+  var m,u=h('input',{type:'text',maxlength:'30',placeholder:'usuário da pessoa',autocapitalize:'none',autocomplete:'off',spellcheck:'false'});
+  var go=h('button',{class:'btn pri',onclick:async function(){
+    var r=await callSafe('adicionarAoGrupo',{groupId:gid,usuario:u.value.trim().toLowerCase()},go);
+    if(r){m.close();toast(r.name+' entrou no grupo.')}
+  }},'Adicionar');
+  m=modal('Adicionar pessoa que já tem conta',h('div',{class:'stack'},fld('Usuário',u),
+    h('p',{class:'muted small'},'Use para um aluno que já treina em outro grupo, ou para um professor auxiliar (só o dono do grupo adiciona professores).'),
+    h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go)));
 }
 function viewGrupos(){
   var wrap=h('div',{class:'stack'});
   var gs=myGroups();
-  wrap.append(h('div',{class:'row between'},h('h2',null,'Grupos'),h('div',{class:'row'},isCoach()&&h('button',{class:'btn pri',onclick:newGroup},'+ Criar grupo'),h('button',{class:'btn',onclick:joinGroup},'Entrar com código'))));
-  if(S.gsel&&myGids().indexOf(S.gsel)<0)S.gsel=null;
+  wrap.append(h('div',{class:'row between'},h('h2',null,'Grupos'),isCoach()&&h('button',{class:'btn pri',onclick:newGroup},'+ Criar grupo')));
+  /* logo depois de criar, o grupo ainda está chegando do servidor: espera um pouco antes de desistir */
+  if(S.gsel&&myGids().indexOf(S.gsel)<0&&!(S.gselWait&&Date.now()-S.gselWait<20000))S.gsel=null;
   if(S.gsel){wrap.append(groupDetail(S.gsel));return wrap}
-  if(!gs.length){wrap.append(h('div',{class:'card empty'},'Você ainda não participa de nenhum grupo.'));return wrap}
+  if(!gs.length){wrap.append(h('div',{class:'card empty'},isCoach()?'Crie seu primeiro grupo para cadastrar alunos.':'Você ainda não participa de nenhum grupo. Seu professor vai colocar você.'));return wrap}
   var g=h('div',{class:'grid g2'});
   gs.forEach(function(x){
     g.append(h('button',{class:'card',style:'text-align:left;cursor:pointer',onclick:function(){S.gsel=x.id;render()}},
@@ -394,31 +515,34 @@ function viewGrupos(){
   });
   wrap.append(g);return wrap;
 }
+function iAmCoachOf(gid){var m=S.members[gid]&&S.members[gid][S.uid];return !!(m&&m.role==='professor')}
 function groupDetail(gid){
   var g=S.groups[gid];
   if(!g)return h('div',{class:'card empty'},'Carregando o grupo…');
-  var owner=g.ownerId===S.uid;
+  var owner=g.ownerId===S.uid,coach=iAmCoachOf(gid);
   var wrap=h('div',{class:'stack'});
   wrap.append(h('button',{class:'btn sm',onclick:function(){S.gsel=null;render()}},'← Todos os grupos'));
-  var head=h('div',{class:'card stack'},h('div',{class:'row between'},h('div',null,h('h2',null,g.name),h('div',{class:'muted'},(g.kind||'Grupo')+(g.city?' · '+g.city:''))),
-    h('button',{class:'btn sm danger',onclick:function(){confirmBox('Sair do grupo "'+g.name+'"?','Sair',function(){safe(function(){var b=db.batch();b.delete(db.doc(gpath(gid,'members/'+S.uid)));b.update(db.doc('profiles/'+S.uid),{groupIds:firebase.firestore.FieldValue.arrayRemove(gid)});return b.commit()}).then(function(ok){if(ok){S.gsel=null;render()}})})}},'Sair do grupo')));
+  var head=h('div',{class:'card stack'},h('div',null,h('h2',null,g.name),h('div',{class:'muted'},(g.kind||'Grupo')+(g.city?' · '+g.city:''))));
   if(g.desc)head.append(h('p',null,g.desc));
-  if(isCoach()){
-    head.append(h('div',null,h('div',{class:'muted small',style:'margin-bottom:4px'},'Código para os alunos entrarem:'),h('div',{class:'row'},h('span',{class:'code'},g.code),
-      copyBtn(g.code))));
-  }
-  if(owner){
-    if(S.secrets[gid]===undefined){S.secrets[gid]=null;db.doc('groupSecrets/'+gid).get().then(function(d){S.secrets[gid]=d.exists?d.data().coachCode:'';schedule()},function(e){console.error(e)})}
-    if(S.secrets[gid])head.append(h('div',null,h('div',{class:'muted small',style:'margin-bottom:4px'},'Código para outros professores (só você vê; entregue apenas a professores de confiança):'),h('div',{class:'row'},h('span',{class:'code'},S.secrets[gid]),copyBtn(S.secrets[gid]))));
-  }
+  if(coach)head.append(h('div',{class:'row'},h('button',{class:'btn pri',onclick:function(){newAccountModal('aluno',gid)}},'+ Novo aluno'),
+    h('button',{class:'btn',onclick:function(){avisoModal(gid)}},'📢 Aviso para o grupo'),
+    h('button',{class:'btn',onclick:function(){addExistingModal(gid)}},'Adicionar pessoa com conta')));
   wrap.append(head);
+  /* avisos do grupo */
+  var av=(S.avisos||[]).filter(function(a){return a.groupId===gid}).sort(function(a,b){return b.ts-a.ts});
+  wrap.append(h('div',{class:'card'},h('h3',null,'📢 Avisos do grupo'),avisosList(av,10,function(a){return coach&&(a.authorId===S.uid||owner)})));
+  /* participantes */
   var mem=h('div',{class:'card'},h('h3',null,'Participantes'));
   var list=h('div',{class:'list'});
   var ids=membersOf(gid).sort(function(a,b){var pa=S.profiles[a].role,pb=S.profiles[b].role;return pa===pb?nameOf(a).localeCompare(nameOf(b)):pa==='professor'?-1:1});
-  ids.forEach(function(id){var p=S.profiles[id];list.append(h('div',{class:'item'},h('div',{class:'avatar'},initials(p.name)),h('div',{class:'grow'},h('b',null,p.name||'Sem nome'),id===S.uid&&' (você)'),pill(p.role==='professor'?'Professor':'Aluno',p.role==='professor'?'':'ok'),
-    owner&&id!==S.uid&&h('button',{class:'btn sm danger','aria-label':'Remover '+(p.name||''),onclick:function(){confirmBox('Remover '+(p.name||'esta pessoa')+' do grupo?','Remover',function(){safe(function(){return db.doc(gpath(gid,'members/'+id)).delete()})})}},'Remover')))});
+  ids.forEach(function(id){var p=S.profiles[id];
+    var canRemove=id!==S.uid&&id!==g.ownerId&&(owner||(coach&&p.role==='aluno'));
+    list.append(h('div',{class:'item'},h('div',{class:'avatar'},initials(p.name)),
+      h('div',{class:'grow'},h('b',null,p.name||'Sem nome'),id===S.uid&&' (você)',coach&&p.username&&h('div',{class:'small muted'},'@'+p.username+(p.disabled?' · acesso desativado':''))),
+      pill(p.role==='professor'?(id===g.ownerId?'Professor · dono':'Professor'):'Aluno',p.role==='professor'?'':'ok'),
+      canRemove&&h('button',{class:'btn sm danger','aria-label':'Remover '+(p.name||''),onclick:function(e){var b=e.currentTarget;confirmBox('Remover '+(p.name||'esta pessoa')+' do grupo? A conta continua existindo.','Remover',function(){callSafe('removerDoGrupo',{groupId:gid,uid:id},b)})}},'Remover')))});
   mem.append(list);
-  /* mural */
+  /* chat */
   var topic=S.gtopic||'geral';
   var posts=S.posts.filter(function(p){return p.groupId===gid&&(p.topic||'geral')===topic}).sort(function(x,y){return x.ts-y.ts});
   var chat=h('div',{class:'card chat'});
@@ -438,7 +562,7 @@ function groupDetail(gid){
     log.append(h('div',{class:'msg'+(mine?' me':'')},
       !mine&&h('div',{class:'who',style:'color:'+colorOf(p.authorId)},nameOf(p.authorId)+(prof?' · Professor':'')),
       p.text&&h('div',{class:'txt'},p.text),
-      ev&&h('div',{class:'evc'},h('b',null,'🏁 '+ev.name),h('div',{class:'small muted'},fmt(ev.startDate)+' · '+[ev.city,ev.country].filter(Boolean).join(', '))),
+      ev&&h('div',{class:'evc'},h('b',null,'🏁 '+ev.name),h('div',{class:'small muted'},fmt(ev.startDate)+' · '+[ev.city,ev.country].filter(Boolean).join(', ')),h('div',{class:'row',style:'margin-top:4px'},calButtons(ev))),
       h('div',{class:'meta'},d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}),
         (mine||owner)&&h('button',{class:'del',title:'Apagar mensagem','aria-label':'Apagar mensagem',onclick:function(){confirmBox('Apagar esta mensagem?','Apagar',function(){safe(function(){return db.doc(gpath(gid,'posts/'+p.id)).delete()})})}},'🗑'))));
   });
@@ -465,6 +589,47 @@ function groupDetail(gid){
   return wrap;
 }
 
+/* ---------- painel admin ---------- */
+function viewAdmin(){
+  var wrap=h('div',{class:'stack'});
+  var P=S.allProfiles||{},G=S.allGroups||{};
+  var profs=Object.keys(P).filter(function(u){return P[u].role==='professor'}).sort(function(a,b){return P[a].name.localeCompare(P[b].name)});
+  var alunos=Object.keys(P).filter(function(u){return P[u].role==='aluno'}).sort(function(a,b){return P[a].name.localeCompare(P[b].name)});
+  wrap.append(h('div',{class:'hero'},h('h1',null,'Painel do administrador'),h('p',null,'Professores, alunos, grupos e avisos de todo o TriConecta.')));
+  var pc0=pushCard();if(pc0)wrap.append(pc0);
+  wrap.append(h('div',{class:'grid g4'},stat(profs.length,'professores'),stat(alunos.length,'alunos'),stat(Object.keys(G).length,'grupos'),
+    stat(profs.concat(alunos).filter(function(u){return P[u].mustChange}).length,'ainda sem o primeiro acesso')));
+  wrap.append(h('div',{class:'row'},h('button',{class:'btn pri',onclick:function(){newAccountModal('professor')}},'+ Novo professor'),
+    h('button',{class:'btn',onclick:function(){avisoModal()}},'📢 Aviso para todos'),h('button',{class:'btn',onclick:function(){S.tab='competicoes';render()}},'+ Competição')));
+  function personList(ids,emptyMsg){
+    var l=h('div',{class:'list'});
+    if(!ids.length)l.append(h('div',{class:'empty'},emptyMsg));
+    ids.forEach(function(u){var p=P[u];
+      var gnames=(p.groupIds||[]).map(function(g){return G[g]?G[g].name:null}).filter(Boolean).join(', ');
+      l.append(h('div',{class:'item',style:'flex-wrap:wrap'},h('div',{class:'avatar'},initials(p.name)),
+        h('div',{class:'grow'},h('b',null,p.name),h('div',{class:'small muted'},'@'+p.username+(gnames?' · '+gnames:'')),
+          h('div',{class:'row',style:'margin-top:3px'},p.disabled&&pill('acesso desativado','warn'),p.mustChange&&pill('aguardando 1º acesso','amber'))),
+        accountActions(u,p)));
+    });
+    return l;
+  }
+  var q=S.adminQ||'';
+  var search=h('input',{type:'search',placeholder:'Buscar aluno por nome ou usuário…',value:q,'aria-label':'Buscar aluno'});
+  var alunosBox=h('div');
+  function drawAlunos(){alunosBox.textContent='';var qq=(S.adminQ||'').toLowerCase();
+    alunosBox.append(personList(alunos.filter(function(u){return !qq||(P[u].name+' '+P[u].username).toLowerCase().indexOf(qq)>=0}).slice(0,100),'Nenhum aluno encontrado.'))}
+  search.addEventListener('input',function(){S.adminQ=search.value;drawAlunos()});drawAlunos();
+  wrap.append(h('div',{class:'card'},h('h3',null,'Professores'),personList(profs,'Nenhum professor ainda. Crie o primeiro!')));
+  var gl=h('div',{class:'list'});
+  var gids=Object.keys(G).sort(function(a,b){return G[a].name.localeCompare(G[b].name)});
+  if(!gids.length)gl.append(h('div',{class:'empty'},'Nenhum grupo ainda. Os professores criam os grupos.'));
+  gids.forEach(function(g){var x=G[g];var n=alunos.filter(function(u){return (P[u].groupIds||[]).indexOf(g)>=0}).length;
+    gl.append(h('div',{class:'item'},h('div',{class:'grow'},h('b',null,x.name),h('div',{class:'small muted'},(x.kind||'')+(x.city?' · '+x.city:'')+' · dono: '+(P[x.ownerId]?P[x.ownerId].name:'—'))),pill(n+' aluno(s)','ok')))});
+  wrap.append(h('div',{class:'card'},h('h3',null,'Grupos'),gl));
+  wrap.append(h('div',{class:'card stack'},h('h3',null,'Alunos'),search,alunosBox));
+  wrap.append(h('div',{class:'card'},h('h3',null,'📢 Avisos para todos'),avisosList(S.avisosGerais||[],20,function(){return true})));
+  return wrap;
+}
 /* ---------- treinos ---------- */
 function planBody(p){
   var rows=(p.rows||[]),t=h('table',{class:'t'});
@@ -494,7 +659,7 @@ function viewTreinos(){
 }
 function newPlan(edit){
   var gs=myGroups().filter(function(g){return true});
-  if(!gs.length){toast('Crie ou entre em um grupo antes.');return}
+  if(!gs.length){toast('Crie um grupo antes.');return}
   var m,rows=edit?JSON.parse(JSON.stringify(edit.rows||[])):[blankRow()];
   function blankRow(){return {day:'Seg',mod:'Corrida',desc:'',min:'',km:'',zone:'—'}}
   var title=h('input',{type:'text',value:edit?edit.title:'',placeholder:'Ex.: Semana 1 — Base aeróbica',maxlength:'80'});
@@ -533,8 +698,10 @@ function newPlan(edit){
       var clean=rows.filter(function(r){return r.desc.trim()||r.mod==='Descanso'}).map(function(r){return {day:r.day,mod:r.mod,desc:r.desc.trim(),min:r.min===''?'':Number(r.min),km:r.km===''?'':Number(r.km),zone:r.zone}});
       if(!clean.length){toast('Preencha pelo menos uma linha de treino.');return}
       var doc={coachId:S.uid,title:title.value.trim(),weekStart:week.value,target:tgt.value,notes:notes.value.trim(),rows:clean,createdAt:edit?edit.createdAt:Date.now()};
-      var ref=edit?db.doc(gpath(edit.groupId,'plans/'+edit.id)):db.collection(gpath(grp.value,'plans')).doc();
-      if(await safe(function(){return ref.set(doc)})){m.close();toast('Planilha salva.')}
+      var gid=edit?edit.groupId:grp.value;
+      var ref=edit?db.doc(gpath(gid,'plans/'+edit.id)):db.collection(gpath(gid,'plans')).doc();
+      if(edit&&edit.notified)doc.notified=true;
+      if(await safe(function(){return ref.set(doc)})){m.close();toast('Planilha salva.');if(!edit)notify('planilha',ref.id,gid)}
     }},'Salvar planilha')));
   m=modal(edit?'Editar planilha':'Nova planilha de treino',body,true);
 }
@@ -550,18 +717,18 @@ function viewAlunos(){
   var wrap=h('div',{class:'stack'});
   var gs=myGroups();
   if(S.asel)return fichaView(S.asel,false);
-  wrap.append(h('h2',null,'Alunos'));
-  if(!gs.length){wrap.append(h('div',{class:'card empty'},'Crie um grupo e passe o código para seus alunos entrarem.'));return wrap}
+  if(!gs.length){wrap.append(h('h2',null,'Alunos'),h('div',{class:'card empty'},'Crie um grupo na aba Grupos e depois cadastre seus alunos.'));return wrap}
   if(!S.agrp||!S.groups[S.agrp]||myGids().indexOf(S.agrp)<0)S.agrp=gs[0].id;
+  wrap.append(h('div',{class:'row between'},h('h2',null,'Alunos'),iAmCoachOf(S.agrp)&&h('button',{class:'btn pri',onclick:function(){newAccountModal('aluno',S.agrp)}},'+ Novo aluno')));
   wrap.append(h('div',{class:'row'},h('span',{class:'muted small'},'Grupo:'),sel(gs.map(function(g){return [g.id,g.name]}),S.agrp,{onchange:function(e){S.agrp=e.target.value;render()},'aria-label':'Grupo'})));
   var ids=membersOf(S.agrp,'aluno').sort(function(a,b){return nameOf(a).localeCompare(nameOf(b))});
   var c=h('div',{class:'card'});
-  if(!ids.length)c.append(h('div',{class:'empty'},'Nenhum aluno neste grupo ainda. Código: '+S.groups[S.agrp].code));
+  if(!ids.length)c.append(h('div',{class:'empty'},'Nenhum aluno neste grupo ainda. Use "+ Novo aluno" para criar o acesso de cada um.'));
   var list=h('div',{class:'list'});
   ids.forEach(function(id){
     var s=summary(id);
-    list.append(h('div',{class:'item'},h('div',{class:'avatar'},initials(nameOf(id))),h('div',{class:'grow'},h('b',null,nameOf(id)),
-      h('div',{class:'row',style:'margin-top:3px'},s.pend?pill(s.pend+' advertência(s)','warn'):pill('sem pendências','ok'),s.media!=null&&pill('média '+f1(s.media)),s.beh&&pill(BEH[s.beh.level][0],BEH[s.beh.level][1]))),
+    list.append(h('div',{class:'item'},h('div',{class:'avatar'},initials(nameOf(id))),h('div',{class:'grow'},h('b',null,nameOf(id)),(S.profiles[id]||{}).username&&h('span',{class:'muted small'},' @'+S.profiles[id].username),
+      h('div',{class:'row',style:'margin-top:3px'},(S.profiles[id]||{}).disabled&&pill('acesso desativado','warn'),s.pend?pill(s.pend+' advertência(s)','warn'):pill('sem pendências','ok'),s.media!=null&&pill('média '+f1(s.media)),s.beh&&pill(BEH[s.beh.level][0],BEH[s.beh.level][1]))),
       h('button',{class:'btn sm pri',onclick:function(){S.asel=id;S.fsub='resultado';render();window.scrollTo(0,0)}},'Abrir ficha')));
   });
   c.append(list);wrap.append(c);return wrap;
@@ -577,6 +744,7 @@ function fichaView(sid,readOnly){
   else{groupId=gids.indexOf(S.agrp)>=0?S.agrp:gids.filter(function(g){return myGids().indexOf(g)>=0})[0]}
   wrap.append(h('div',{class:'card'},h('div',{class:'row'},h('div',{class:'avatar'},initials(nameOf(sid))),h('div',null,h('h2',null,readOnly?'Minha ficha':nameOf(sid)),h('div',{class:'muted small'},groupId&&S.groups[groupId]?S.groups[groupId].name:'Sem grupo'))),
     h('div',{class:'row',style:'margin-top:10px'},s.pend?pill(s.pend+' advertência(s) pendente(s)','warn'):pill('sem advertências pendentes','ok'),pill('média escolar '+f1(s.media)),s.beh&&pill('comportamento: '+BEH[s.beh.level][0],BEH[s.beh.level][1]))));
+  if(!readOnly&&S.profiles[sid])wrap.append(h('div',{class:'card'},h('div',{class:'muted small',style:'margin-bottom:6px'},'Acesso do aluno (usuário @'+(S.profiles[sid].username||'?')+'):'),accountActions(sid,S.profiles[sid],function(){S.asel=null;render()})));
   if(!readOnly&&groupId){
     wrap.append(h('div',{class:'card'},h('div',{class:'muted small',style:'margin-bottom:6px'},'Registrar:'),h('div',{class:'row'},
       h('button',{class:'btn',onclick:function(){recModal('resultado',sid,groupId)}},'🏁 Resultado de treino'),
@@ -646,7 +814,8 @@ function recModal(type,sid,gid){
     else if(type==='advertencia'){if(!f.reason.value.trim()||!f.penalty.value.trim()){toast('Preencha o motivo e o que o aluno deve cumprir.');return}d.reason=f.reason.value.trim();d.penalty=f.penalty.value.trim();d.status='pendente';d.doneAt=0}
     else if(type==='comportamento'){d.level=f.level.value;d.context=f.context.value}
     else{var g=Number(f.grade.value);if(!f.subject.value.trim()||f.grade.value===''||isNaN(g)||g<0||g>10){toast('Informe a disciplina e uma nota de 0 a 10.');return}d.subject=f.subject.value.trim();d.kind=f.kind.value;d.grade=g}
-    if(await safe(function(){return db.collection(gpath(gid,'records')).add(d)})){m.close();S.fsub=type;toast('Registro salvo.')}
+    var ref=db.collection(gpath(gid,'records')).doc();
+    if(await safe(function(){return ref.set(d)})){m.close();S.fsub=type;toast('Registro salvo.');notify('registro',ref.id,gid)}
   }},'Salvar')));
   m=modal(title,body);
 }
@@ -654,7 +823,7 @@ function recModal(type,sid,gid){
 /* ---------- competições ---------- */
 function viewComp(){
   var wrap=h('div',{class:'stack'});
-  wrap.append(h('div',{class:'row between'},h('h2',null,'Competições'),isCoach()&&h('button',{class:'btn pri',onclick:newEvent},'+ Adicionar competição')));
+  wrap.append(h('div',{class:'row between'},h('h2',null,'Competições'),(isCoach()||isAdmin())&&h('button',{class:'btn pri',onclick:newEvent},'+ Adicionar competição')));
   var q=h('input',{type:'search',placeholder:'Buscar por nome ou cidade…',value:S.ev.q,'aria-label':'Buscar'});
   var sc=sel([['todas','Brasil e mundo'],['Brasil','Brasil'],['Mundo','Exterior']],S.ev.scope,{'aria-label':'Local'});
   var sp=sel([['todas','Todas as modalidades']].concat(SPORTS),S.ev.sport,{'aria-label':'Modalidade'});
@@ -687,10 +856,10 @@ function viewComp(){
         e.organizer&&h('div',{class:'small muted'},'Organização: '+e.organizer),
         e.note&&h('div',{class:'small muted'},e.note));
       var u=httpsOnly(e.url);
-      var acts=h('div',{class:'row'});
+      var acts=h('div',{class:'row'},calButtons(e));
       if(u)acts.append(h('a',{class:'btn sm',href:u,target:'_blank',rel:'noopener noreferrer'},'Site oficial ↗'));
-      if(e.addedBy===S.uid)acts.append(h('button',{class:'btn sm danger',onclick:function(){confirmBox('Remover "'+e.name+'" do calendário?','Remover',function(){safe(function(){return db.doc('events/'+e.id).delete()})})}},'Remover'));
-      if(acts.childNodes.length)c.append(acts);
+      if(e.id&&(e.addedBy===S.uid||(isAdmin()&&e.addedBy)))acts.append(h('button',{class:'btn sm danger',onclick:function(){confirmBox('Remover "'+e.name+'" do calendário?','Remover',function(){safe(function(){return db.doc('events/'+e.id).delete()})})}},'Remover'));
+      c.append(acts);
       g.append(c);
     });
     list.append(g);
@@ -703,7 +872,7 @@ function viewComp(){
   pastCb.addEventListener('change',function(){S.ev.past=pastCb.checked;draw()});
   wrap.append(h('div',{class:'card'},h('div',{class:'formgrid'},q,lv,sc,sp,st),h('label',{class:'row small',style:'margin-top:8px'},pastCb,'Mostrar competições já realizadas')));
   wrap.append(list);draw();
-  wrap.append(h('p',{class:'small muted'},'Calendário montado a partir de fontes públicas (federações, organizadores e calendários de eventos). Datas podem mudar: confirme no link oficial antes de inscrever os alunos. Professores podem cadastrar as provas da sua cidade e região.'));
+  wrap.append(h('p',{class:'small muted'},'Calendário montado a partir de fontes públicas (federações, organizadores e calendários de eventos). Datas podem mudar: confirme no link oficial antes de inscrever os alunos. Professores podem cadastrar as provas da sua cidade e região. Use 📅 para colocar a prova no seu Google Agenda.'));
   return wrap;
 }
 function newEvent(){
@@ -717,7 +886,8 @@ function newEvent(){
       if(e.value&&e.value<s.value){toast('A data final não pode ser antes da inicial.');return}
       var c=country.value.trim()||'Brasil';
       var d={name:name.value.trim(),sport:sport.value,distance:dist.value.trim(),startDate:s.value,endDate:e.value||'',city:city.value.trim(),state:uf.value.trim().toUpperCase(),organizer:org.value.trim(),base:baseCb.checked,country:c,scope:/^(brasil|brazil)$/i.test(c)?'Brasil':'Mundo',url:httpsOnly(url.value),note:note.value.trim(),addedBy:S.uid,createdAt:Date.now()};
-      if(await safe(function(){return db.collection('events').add(d)})){m.close();toast('Competição adicionada.')}
+      var ref=db.collection('events').doc();
+      if(await safe(function(){return ref.set(d)})){m.close();toast('Competição adicionada.');notify('competicao',ref.id)}
     }},'Salvar')));
   m=modal('Adicionar competição',body);
 }
@@ -748,31 +918,122 @@ window.addEventListener('appinstalled',function(){installEvt=null;schedule()});
 function netBanner(){banner(navigator.onLine?'':'Você está sem internet. Mostrando o que já estava salvo; o que você enviar sobe quando a conexão voltar.')}
 window.addEventListener('online',netBanner);window.addEventListener('offline',netBanner);
 
+/* ---------- calendário (Google Agenda e .ics) ---------- */
+function ymd(iso){return String(iso||'').replace(/-/g,'')}
+function nextDay(iso){var d=pd(iso);d.setDate(d.getDate()+1);return d.getFullYear()+pad(d.getMonth()+1)+pad(d.getDate())}
+function evDetails(e){return [e.distance&&('Formato: '+e.distance),e.organizer&&('Organização: '+e.organizer),e.note,httpsOnly(e.url)&&('Site oficial: '+httpsOnly(e.url)),'Adicionado pelo TriConecta'].filter(Boolean).join('\n')}
+function gcalUrl(e){
+  var end=nextDay(e.endDate||e.startDate);
+  return 'https://calendar.google.com/calendar/render?action=TEMPLATE'+
+    '&text='+encodeURIComponent('🏁 '+e.name)+
+    '&dates='+ymd(e.startDate)+'/'+end+
+    '&details='+encodeURIComponent(evDetails(e))+
+    '&location='+encodeURIComponent([e.city,e.country].filter(Boolean).join(', '));
+}
+function icsEsc(s){return String(s||'').replace(/\\/g,'\\\\').replace(/;/g,'\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n')}
+function downloadIcs(e){
+  var stamp=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d+Z$/,'Z');
+  var ics=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//TriConecta//PT-BR','CALSCALE:GREGORIAN','BEGIN:VEVENT',
+    'UID:'+icsEsc((e.id||ymd(e.startDate))+'@triconecta'),'DTSTAMP:'+stamp,
+    'DTSTART;VALUE=DATE:'+ymd(e.startDate),'DTEND;VALUE=DATE:'+nextDay(e.endDate||e.startDate),
+    'SUMMARY:'+icsEsc('🏁 '+e.name),'LOCATION:'+icsEsc([e.city,e.country].filter(Boolean).join(', ')),'DESCRIPTION:'+icsEsc(evDetails(e)),
+    httpsOnly(e.url)?'URL:'+httpsOnly(e.url):null,
+    'BEGIN:VALARM','TRIGGER:-P1D','ACTION:DISPLAY','DESCRIPTION:'+icsEsc('Amanhã: '+e.name),'END:VALARM',
+    'END:VEVENT','END:VCALENDAR'].filter(Boolean).join('\r\n');
+  var a=h('a',{href:URL.createObjectURL(new Blob([ics],{type:'text/calendar;charset=utf-8'})),download:String(e.name).replace(/[^\wÀ-ú -]/g,'').slice(0,60)+'.ics'});
+  document.body.append(a);a.click();setTimeout(function(){URL.revokeObjectURL(a.href);a.remove()},1000);
+}
+function calButtons(e){
+  return [h('a',{class:'btn sm',href:gcalUrl(e),target:'_blank',rel:'noopener noreferrer',title:'Adicionar ao Google Agenda'},'📅 Google Agenda'),
+    h('button',{class:'btn sm',title:'Baixar para iPhone, Outlook e outros calendários',onclick:function(){downloadIcs(e)}},'⬇ iPhone/Outlook')];
+}
+
+/* ---------- notificações (push) ---------- */
+var messaging=null,pushToken=null;
+function pushSupported(){return !!(messaging&&window.TRI_VAPID_KEY&&'Notification' in window&&'serviceWorker' in navigator&&'PushManager' in window)}
+function pushCard(){
+  if(!pushSupported()){
+    if(isIOS()&&!isStandalone()&&window.TRI_VAPID_KEY&&!installHidden)return null; /* o cartão de instalar já explica */
+    return null;
+  }
+  if(Notification.permission==='granted'||Notification.permission==='denied'||S.pushHidden)return null;
+  return h('div',{class:'card stack'},h('h3',null,'🔔 Ative as notificações'),
+    h('div',{class:'muted small'},'Receba no celular os avisos, novas planilhas, competições e o que o professor registrar na sua ficha.'),
+    h('div',{class:'row'},h('button',{class:'btn pri',onclick:function(e){enablePush(e.currentTarget)}},'Ativar notificações'),
+      h('button',{class:'btn sm',onclick:function(){S.pushHidden=true;render()}},'Agora não')));
+}
+function pushStatusRow(){
+  if(!pushSupported())return h('div',null,h('div',{class:'muted small'},'Notificações'),h('span',{class:'small'},isIOS()&&!isStandalone()?'No iPhone, instale o app na tela inicial para receber notificações.':'Não disponíveis neste navegador.'));
+  var st=Notification.permission;
+  return h('div',null,h('div',{class:'muted small'},'Notificações'),
+    st==='granted'?h('div',{class:'row'},h('span',{class:'small'},'✅ Ativadas neste aparelho'),h('button',{class:'btn sm',onclick:function(){disablePush().then(function(){toast('Notificações desativadas neste aparelho.')})}},'Desativar')):
+    st==='denied'?h('span',{class:'small'},'Bloqueadas no navegador. Libere nas configurações do site para receber.'):
+    h('button',{class:'btn sm pri',onclick:function(e){enablePush(e.currentTarget)}},'Ativar notificações'));
+}
+async function enablePush(btn){
+  if(btn)btn.disabled=true;
+  try{
+    var perm=await Notification.requestPermission();
+    if(perm!=='granted'){toast('Sem permissão, não dá para enviar notificações.');render();return}
+    var reg=await navigator.serviceWorker.ready;
+    var tok=await messaging.getToken({vapidKey:window.TRI_VAPID_KEY,serviceWorkerRegistration:reg});
+    if(!tok)throw new Error('sem token');
+    pushToken=tok;
+    await db.doc('pushTokens/'+tok).set({uid:S.uid,createdAt:Date.now(),ua:navigator.userAgent.slice(0,200)});
+    try{localStorage.setItem('tri-push','1')}catch(e){}
+    toast('Notificações ativadas! 🔔');
+  }catch(e){console.error(e);toast('Não foi possível ativar as notificações neste aparelho.')}
+  finally{if(btn)btn.disabled=false;render()}
+}
+/* se já estava ativado, renova o registro do aparelho a cada abertura */
+async function refreshPush(){
+  if(!pushSupported()||Notification.permission!=='granted')return;
+  try{
+    var reg=await navigator.serviceWorker.ready;
+    var tok=await messaging.getToken({vapidKey:window.TRI_VAPID_KEY,serviceWorkerRegistration:reg});
+    if(tok){pushToken=tok;await db.doc('pushTokens/'+tok).set({uid:S.uid,createdAt:Date.now(),ua:navigator.userAgent.slice(0,200)})}
+  }catch(e){console.warn('push',e)}
+}
+async function disablePush(){
+  try{if(pushToken)await db.doc('pushTokens/'+pushToken).delete()}catch(e){console.warn(e)}
+  try{if(messaging)await messaging.deleteToken()}catch(e){console.warn(e)}
+  pushToken=null;
+}
+
 /* ---------- login ---------- */
+function usuarioEmail(u){return String(u||'').trim().toLowerCase()+'@usuarios.triconecta.app'}
 function loginView(){
-  var btn=h('button',{class:'btn pri',style:'font-size:16px;padding:10px 18px',onclick:async function(){
+  var u=h('input',{type:'text',autocomplete:'username',autocapitalize:'none',spellcheck:'false',maxlength:'30',placeholder:'seu usuário'});
+  var p=h('input',{type:'password',autocomplete:'current-password',maxlength:'64',placeholder:'sua senha'});
+  var btn=h('button',{class:'btn pri',type:'submit',style:'font-size:16px;padding:10px 18px'},'Entrar');
+  var form=h('form',{class:'card stack',style:'margin-top:14px',onsubmit:async function(e){
+    e.preventDefault();
+    var user=u.value.trim().toLowerCase();
+    if(!user||!p.value){toast('Digite usuário e senha.');return}
     btn.disabled=true;
-    try{await auth.signInWithPopup(new firebase.auth.GoogleAuthProvider())}
-    catch(e){
-      console.error(e);
-      if(e&&(e.code==='auth/popup-blocked'||e.code==='auth/operation-not-supported-in-this-environment')){try{await auth.signInWithRedirect(new firebase.auth.GoogleAuthProvider());return}catch(e2){console.error(e2)}}
-      if(!(e&&e.code==='auth/popup-closed-by-user'||e&&e.code==='auth/cancelled-popup-request'))toast('Não foi possível entrar. Tente de novo.');
+    try{await auth.signInWithEmailAndPassword(usuarioEmail(user),p.value)}
+    catch(err){
+      console.error(err);
+      var c=err&&err.code;
+      toast(c==='auth/user-disabled'?'Seu acesso está desativado. Fale com seu professor.':
+        c==='auth/too-many-requests'?'Muitas tentativas. Espere alguns minutos e tente de novo.':
+        c==='auth/network-request-failed'?'Sem conexão com a internet.':'Usuário ou senha incorretos.');
+      btn.disabled=false;
     }
-    btn.disabled=false;
-  }},'Entrar com Google');
+  }},h('h2',null,'Entrar'),fld('Usuário',u),fld('Senha',p),h('div',{class:'row end'},btn),
+    h('p',{class:'muted small'},'Esqueceu a senha? Peça ao seu professor para gerar uma nova. Professores: falem com o administrador.'));
   return h('div',{class:'view'},h('div',{class:'hero'},h('h1',null,'TriConecta'),h('p',null,'Professores e alunos de triathlon conectados: treinos, ocorrências, grupos e competições em um só lugar.')),
-    h('div',{class:'card stack',style:'margin-top:14px;text-align:center'},h('p',null,'Entre com sua conta Google para continuar.'),h('div',null,btn),
-      h('p',{class:'muted small'},'Usamos só o seu nome e e-mail para identificar você. As informações dos alunos ficam visíveis apenas para os professores do grupo e para o próprio aluno.')),
-    h('div',{style:'margin-top:14px'},installCard()));
+    form,h('div',{style:'margin-top:14px'},installCard()));
 }
 function logout(){
   S.leaving=true;
   Object.keys(subs).forEach(function(k){try{subs[k]()}catch(e){}delete subs[k]});
-  /* apaga os dados guardados no aparelho, para o próximo usuário não ver nada */
-  auth.signOut().then(function(){return db.terminate()}).then(function(){return db.clearPersistence()}).catch(function(e){console.error(e)}).then(function(){location.reload()});
+  /* apaga o registro de notificação e os dados guardados no aparelho, para o próximo usuário não ver nada */
+  disablePush().then(function(){return auth.signOut()}).then(function(){return db.terminate()}).then(function(){return db.clearPersistence()}).catch(function(e){console.error(e)}).then(function(){location.reload()});
 }
 
 /* ---------- boot ---------- */
+var fx=null;
 function configOk(c){return c&&c.apiKey&&c.projectId&&!/COLE_AQUI/.test(c.apiKey+c.projectId)}
 function boot(){
   render();
@@ -782,23 +1043,31 @@ function boot(){
   if(emu)cfg={apiKey:'emulador',authDomain:'localhost',projectId:'triconecta-teste'};
   if(typeof firebase==='undefined'||!configOk(cfg)){S.gate='O TriConecta ainda não foi configurado: falta colar o bloco firebaseConfig no arquivo firebase-config.js.';render();return}
   firebase.initializeApp(cfg);
-  auth=firebase.auth();db=firebase.firestore();
+  auth=firebase.auth();db=firebase.firestore();fx=firebase.app().functions('southamerica-east1');
   if(emu){
     auth.useEmulator('http://'+location.hostname+':9099',{disableWarnings:true});
     db.useEmulator(location.hostname,8080);
-    /* só no emulador local: login de teste automatizado */
-    window.__triTestLogin=function(uid,name){return auth.signInWithCredential(firebase.auth.GoogleAuthProvider.credential(JSON.stringify({sub:uid,email:uid+'@teste.dev',email_verified:true,name:name||uid})))};
+    fx.useEmulator(location.hostname,5001);
+  }else{
+    try{if(firebase.messaging&&firebase.messaging.isSupported())messaging=firebase.messaging();}catch(e){console.warn(e)}
+    if(messaging)messaging.onMessage(function(p){var n=p&&p.notification;if(n)toast((n.title||'')+(n.body?' — '+n.body:''))});
   }
   db.enablePersistence({synchronizeTabs:true}).catch(function(e){console.warn('Sem cache offline:',e&&e.code)});
   netBanner();
-  auth.getRedirectResult().catch(function(e){console.error(e)});
   var started=false;
-  auth.onAuthStateChanged(function(u){
+  auth.onAuthStateChanged(async function(u){
     if(!u){S.login=true;S.ready=false;render();return}
     if(started)return;
-    started=true;S.login=false;S.uid=u.uid;
-    startSubs();
-    setTimeout(function(){if(!S.ready){S.gate='Não foi possível carregar seus dados agora. Verifique a conexão e recarregue a página.';render()}},15000);
+    S.login=false;S.uid=u.uid;
+    var tok=null;
+    try{tok=await u.getIdTokenResult()}catch(e){console.error(e)}
+    if(!tok){S.gate='Não foi possível verificar sua conta. Recarregue a página.';render();return}
+    var role=tok.claims.role;
+    if(['admin','professor','aluno'].indexOf(role)<0){S.gate='Sua conta ainda não tem acesso liberado. Fale com o administrador.';render();return}
+    started=true;
+    if(tok.claims.mustChange){S.mustChange=true;render();return}
+    startSubs();refreshPush();
+    setTimeout(function(){if(!S.ready&&!S.gate){S.gate='Não foi possível carregar seus dados agora. Verifique a conexão e recarregue a página.';render()}},15000);
   });
 }
 boot();

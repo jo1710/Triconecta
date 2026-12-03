@@ -1,0 +1,38 @@
+name: Publicar no Firebase
+
+# Publica as funções do servidor e as regras do Firestore quando algo muda em main.
+# Precisa do segredo FIREBASE_SERVICE_ACCOUNT (JSON da conta de serviço), veja o README.
+on:
+  push:
+    branches: [main]
+    paths: ['functions/**', 'firestore.rules', 'firebase.json', '.github/workflows/deploy.yml']
+  workflow_dispatch:
+
+concurrency: deploy-firebase
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verificar segredo
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$SA" ]; then echo "::error::Falta o segredo FIREBASE_SERVICE_ACCOUNT (veja o README)."; exit 1; fi
+      - name: Instalar dependências das funções
+        run: npm ci --prefix functions || npm install --prefix functions
+      - name: Publicar funções e regras
+        env:
+          SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
+          npx --yes firebase-tools@13 deploy --only functions,firestore:rules --project triconecta-bdb64 --force --non-interactive
+          rm -f "$RUNNER_TEMP/sa.json"

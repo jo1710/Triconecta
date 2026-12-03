@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "firebase emulators:exec --only firestore --project triconecta-teste \"node --test tests/*.test.mjs\"",
-    "emulador": "firebase emulators:start --only firestore,auth --project triconecta-teste"
+    "emulador": "firebase emulators:start --only firestore,auth,functions --project triconecta-teste"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^3.0.4",

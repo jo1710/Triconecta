@@ -1,89 +1,104 @@
 # TriConecta
 
-Aplicativo web que conecta **professores e alunos de triathlon**: treinos, ocorrências, grupos e competições em um só lugar.
+Aplicativo web que conecta **professores e alunos de triathlon**: treinos, ocorrências, grupos, avisos e competições em um só lugar.
 
 - Página: **https://jo1710.github.io/Triconecta/** (depois de ativar o GitHub Pages, veja abaixo)
-- Hospedagem gratuita: GitHub Pages (a página) + Firebase plano Spark (login e banco de dados)
+- Hospedagem: GitHub Pages (a página, grátis) e Firebase **plano Blaze** (login, banco de dados, funções do servidor e notificações). No uso de uma escolinha ou equipe, o custo fica dentro da cota gratuita.
+
+## Como funciona o acesso
+
+Ninguém cria a própria conta e ninguém escolhe o próprio papel:
+
+| Quem | Criado por | O que faz |
+|---|---|---|
+| **Administrador** (você) | workflow "Criar administrador" no GitHub | painel com todos os professores, alunos e grupos; cria professores; redefine senhas; desativa e exclui contas; envia **aviso para todos**; cadastra competições |
+| **Professor** | administrador, no painel | cria grupos; **cria os alunos** (usuário e senha); redefine a senha, desativa e exclui os seus alunos; publica planilhas; registra a ficha; envia avisos ao grupo; cadastra competições |
+| **Aluno** | professor | vê o grupo, os avisos, as planilhas, a própria ficha e o calendário de competições; usa o chat do grupo |
+
+- Ao criar uma conta, o app mostra **usuário e senha temporária** (ex.: `tri-k7m4-p9xa`). Eles podem ser copiados ou enviados por WhatsApp.
+- No **primeiro acesso**, a pessoa precisa criar uma senha própria. A senha precisa ter pelo menos 8 caracteres, com letras e números. Enquanto não trocar, a conta não lê nada.
+- Se o aluno esqueceu a senha, o professor clica em **🔑 Redefinir senha**. A senha antiga para de funcionar na hora e a pessoa é desconectada. Professores pedem a nova senha ao administrador.
 
 ## Funcionalidades
 
-- **Login com Google** e perfil de **Professor** ou **Aluno**. O papel não pode ser trocado depois.
-- **Grupos** (escolinha, associação, equipe ou clube), cada um com dois códigos:
-  - **código de alunos**: o professor passa para a turma;
-  - **código de professores**: só o dono do grupo vê, para convidar outros professores.
-- **Chat do grupo** com os tópicos Geral, Competições, Treinos e Comportamento.
+- **Avisos**: do professor para um ou mais grupos e do administrador para todo mundo. Aparecem no início do app e chegam como notificação.
+- **Notificações no celular**, para avisos, planilhas novas, competições novas e registros na ficha do aluno. No Android e no computador funcionam pelo navegador ou pelo app instalado. No iPhone é preciso o **iOS 16.4 ou mais novo** e o app **instalado na tela inicial**.
+- **Competições no Google Agenda**: cada prova tem o botão **📅 Google Agenda**. Tem também **⬇ iPhone/Outlook**, que baixa um arquivo `.ics` com lembrete um dia antes.
+- **Grupos** (escolinha, associação, equipe ou clube) com **chat**, separado nos tópicos Geral, Competições, Treinos e Comportamento.
 - **Planilhas de treino** semanais para o grupo todo ou para um aluno.
 - **Ficha do aluno**: resultados de treino, advertências (com o que cumprir), comportamento e notas escolares.
-- **App instalável (PWA)**: no celular aparece a opção **"Instalar app"** (Android/Chrome) ou **Compartilhar → Adicionar à Tela de Início** (iPhone/Safari). Ele abre em tela cheia, com ícone próprio, e **funciona sem internet** com os dados já carregados. O que for enviado offline sobe quando a conexão voltar. Ao sair da conta, os dados guardados no aparelho são apagados.
-- **Calendário de competições** com 73 provas já incluídas (arquivo `data/eventos.json`). Os professores podem cadastrar outras.
+- **Calendário de competições**: 73 provas já incluídas (`data/eventos.json`), e professores e o administrador podem cadastrar outras.
+- **App instalável (PWA)**: abre em tela cheia e **funciona sem internet** com os dados já carregados. Ao sair da conta, os dados guardados no aparelho são apagados.
+
+## Colocar no ar: passo a passo
+
+### 1. Firebase (uma vez)
+1. Em https://console.firebase.google.com, abra o projeto **triconecta-bdb64**.
+2. **Mude para o plano Blaze**: clique em ⚙️ e depois em **Uso e faturamento → Detalhes e configurações → Modificar plano**. Em seguida, crie um **alerta de orçamento** (ex.: R$ 10) em https://console.cloud.google.com/billing → **Orçamentos e alertas**.
+3. **Authentication → Método de login → E-mail/senha → Ativar**. Os logins do app usam um e-mail interno (`usuario@usuarios.triconecta.app`) que nunca recebe mensagens. Se quiser, desative o login do Google.
+4. **Authentication → Configurações → Domínios autorizados**: confira se `jo1710.github.io` está na lista.
+5. **Notificações**: vá em ⚙️ **Configurações do projeto → Cloud Messaging → Certificados push da Web → Gerar par de chaves**. Copie a chave e cole em [`firebase-config.js`](firebase-config.js), em `self.TRI_VAPID_KEY = '...'`. Essa chave é pública.
+
+### 2. Conta de serviço para o GitHub publicar as funções
+No console do Google Cloud, abra o **Cloud Shell** (ícone `>_` no topo). Confira que o projeto selecionado é **triconecta-bdb64** e cole:
+
+```bash
+P=triconecta-bdb64
+gcloud config set project $P
+gcloud services enable cloudfunctions.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com run.googleapis.com eventarc.googleapis.com pubsub.googleapis.com firebaseextensions.googleapis.com cloudbilling.googleapis.com
+gcloud iam service-accounts create github-deploy --display-name="GitHub deploy"
+SA=github-deploy@$P.iam.gserviceaccount.com
+for R in roles/firebase.admin roles/cloudfunctions.admin roles/run.admin roles/iam.serviceAccountUser roles/artifactregistry.admin roles/cloudbuild.builds.editor roles/serviceusage.serviceUsageAdmin; do gcloud projects add-iam-policy-binding $P --member=serviceAccount:$SA --role=$R --condition=None -q >/dev/null; done
+gcloud iam service-accounts keys create chave.json --iam-account=$SA
+cat chave.json
+```
+
+Copie o JSON inteiro que aparecer. Depois apague o arquivo com `rm chave.json`.
+
+### 3. Segredos no GitHub
+No repositório, abra **Settings → Secrets and variables → Actions → New repository secret** e crie:
+
+| Nome | Valor |
+|---|---|
+| `FIREBASE_SERVICE_ACCOUNT` | o JSON da conta de serviço (passo 2) |
+| `ADMIN_USUARIO` | seu usuário de administrador (ex.: `josue`): de 3 a 30 letras minúsculas, números, `.`, `-` ou `_` |
+| `ADMIN_SENHA` | uma senha provisória com 8 ou mais caracteres. No primeiro login o app pede uma nova. |
+
+### 4. Publicar e criar o administrador
+1. **Actions → Publicar no Firebase → Run workflow**: publica as funções e as regras. Depois disso, roda sozinho sempre que `functions/` ou `firestore.rules` mudarem.
+2. **Actions → Criar administrador → Run workflow**: cria a sua conta. Rodar de novo **redefine a sua senha** para o valor de `ADMIN_SENHA`, o que serve para recuperar o acesso.
+
+### 5. GitHub Pages
+Abra **Settings → Pages → Source: Deploy from a branch → Branch: `main` / `(root)` → Save**. Em 1 ou 2 minutos o app fica em https://jo1710.github.io/Triconecta/.
+
+### Recomendado
+No Google Cloud Console, em **APIs e serviços → Credenciais**, restrinja a chave de API ao site `https://jo1710.github.io/*`.
 
 ## Segurança
 
-As regras ficam em [`firestore.rules`](firestore.rules) e garantem que:
-
-| Quem | Pode | Não pode |
-|---|---|---|
-| Pessoa sem login | nada | ler ou gravar qualquer dado |
-| Aluno | ver o grupo, o chat, as planilhas do grupo e as dele, e a **própria** ficha | ver a ficha de outros alunos, criar ou apagar advertências e notas, marcar advertência como cumprida, virar professor, mandar mensagem em nome de outro |
-| Professor do grupo | registrar e ver as fichas dos alunos do grupo, publicar planilhas | mexer em grupos dos quais não participa, editar a planilha de outro professor |
-| Conta de professor sem convite | criar o próprio grupo | entrar num grupo usando o código de alunos |
-| Dono do grupo | ver o código de professores, remover participantes, apagar mensagens | trocar o dono ou os códigos depois de criados |
-
-Outras proteções:
-- Os dados são validados (tipos, tamanhos, notas de 0 a 10, links só `https://`).
-- A página tem Content-Security-Policy e não monta HTML a partir de texto digitado (só usa `textContent`).
+- **Papéis no token de login**: o papel de cada pessoa (admin, professor ou aluno) fica gravado pelo servidor no token. Ninguém consegue mudar o próprio papel.
+- **O que só o servidor faz**: contas, senhas, grupos e participantes são criados apenas pelas funções em [`functions/index.js`](functions/index.js). As regras do Firestore bloqueiam qualquer gravação direta.
+- **Professor**: só gerencia alunos dos grupos em que é professor. Não cria professores e não mexe no administrador.
+- **Aluno**: só vê a própria ficha. Não vê as fichas dos colegas, não lista contas e não envia avisos.
+- **Notificações**: o servidor confere quem escreveu o item e se ele é recente antes de notificar. Cada item notifica uma vez só.
+- **Validação**: os dados são validados (tipos, tamanhos, notas de 0 a 10, links só `https://`).
+- **Proteções da página**: Content-Security-Policy, sem HTML montado a partir de texto digitado.
 
 ### Testes
-- `tests/regras.test.mjs`: **49 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
+- `tests/regras.test.mjs`: **30 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
+- `tests/e2e.cjs`: **41 verificações** no navegador com os emuladores (auth, firestore e functions):
+  - admin, professor e aluno no primeiro acesso, com troca de senha;
+  - criar professor, grupo e aluno;
+  - avisos e notificações;
+  - Google Agenda e `.ics`;
+  - redefinir senha e desativar conta;
+  - 11 tentativas de ataque pelo console.
 - `tests/pwa.cjs`: manifesto, ícones, service worker, app abrindo sem internet e limpeza dos dados ao sair.
-- `tests/e2e.cjs`: teste no navegador (Playwright) com professor, aluno e intruso. Cobre criar grupo, entrar com código, chat em tempo real, planilha, advertência, nota, 10 tentativas de ataque pelo console e remoção de participante.
 
 ```bash
 npm install
+npm install --prefix functions
 npm test
-```
-
-## Como colocar no ar (gratuito)
-
-### 1. Criar o projeto no Firebase
-1. Acesse https://console.firebase.google.com → **Adicionar projeto** (pode desativar o Google Analytics).
-2. **Build → Authentication → Começar → Google → Ativar**. Salve.
-3. **Build → Firestore Database → Criar banco de dados**. Escolha o local `southamerica-east1 (São Paulo)` e o **modo de produção**.
-4. Na aba **Regras** do Firestore, apague o conteúdo, cole o arquivo [`firestore.rules`](firestore.rules) inteiro e clique em **Publicar**.
-5. **Configurações do projeto (⚙️) → Seus apps → Web (`</>`)**. Registre o app (sem Firebase Hosting) e copie o bloco `firebaseConfig`.
-6. Cole esses valores em [`firebase-config.js`](firebase-config.js). Esses dados não são secretos.
-7. **Authentication → Configurações → Domínios autorizados → Adicionar domínio**: `jo1710.github.io`.
-
-### 2. Ativar o GitHub Pages
-No repositório: **Settings → Pages → Build and deployment → Source: Deploy from a branch → Branch: `main` / `(root)` → Save**.
-Em 1 ou 2 minutos o app fica em https://jo1710.github.io/Triconecta/.
-
-### Recomendado
-No Google Cloud Console (**APIs e serviços → Credenciais**), restrinja a chave de API ao site `https://jo1710.github.io/*`.
-
-## Estrutura
-
-| Arquivo | Para quê |
-|---|---|
-| `index.html`, `style.css`, `app.js` | o aplicativo (HTML, CSS e JavaScript puros) |
-| `firebase-config.js` | configuração do projeto Firebase |
-| `manifest.webmanifest`, `sw.js`, `icons/` | PWA: instalação, ícones e funcionamento offline |
-| `vendor/` | SDK do Firebase 10.14.1 (cópia local, sem depender de CDN) |
-| `data/eventos.json` | calendário inicial de competições |
-| `firestore.rules` | regras de segurança do banco |
-| `tests/` | testes de segurança e de navegador |
-
-### Modelo de dados (Firestore)
-```
-profiles/{uid}                 perfil (nome, papel)
-groups/{gid}                   grupo
-groups/{gid}/members/{uid}     participantes e papel no grupo
-groups/{gid}/plans/{id}        planilhas
-groups/{gid}/records/{id}      ficha dos alunos
-groups/{gid}/posts/{id}        chat
-groupCodes/{code}              código de convite → grupo
-groupSecrets/{gid}             código de professores
-events/{id}                    competições cadastradas
 ```
 
 ## Rodar localmente com emuladores
@@ -93,7 +108,11 @@ npm run emulador
 ```bash
 python3 -m http.server 5050 --bind 127.0.0.1
 ```
-Abra `http://127.0.0.1:5050/?emulador=1`. Para os testes de navegador:
+Para criar um administrador no emulador:
+```bash
+FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 GCLOUD_PROJECT=triconecta-teste ADMIN_USUARIO=admin ADMIN_SENHA=provisoria123 node functions/criar-admin.js
+```
+Abra `http://127.0.0.1:5050/?emulador=1`. No emulador, as notificações não são enviadas: ficam registradas na coleção `_notificacoesEmulador`. Testes de navegador:
 ```bash
 node tests/e2e.cjs
 ```
@@ -101,6 +120,33 @@ node tests/e2e.cjs
 node tests/pwa.cjs
 ```
 
-> Ao publicar uma mudança no app, aumente `VERSAO` em `sw.js` (ex.: `triconecta-v2`) para os celulares baixarem a versão nova.
+> Ao publicar uma mudança no app, aumente `VERSAO` em `sw.js` (ex.: `triconecta-v4`) para os celulares baixarem a versão nova.
+
+## Estrutura
+
+| Arquivo | Para quê |
+|---|---|
+| `index.html`, `style.css`, `app.js` | o aplicativo (HTML, CSS e JavaScript puros) |
+| `firebase-config.js` | configuração do projeto Firebase e chave pública de notificações |
+| `functions/` | funções do servidor: contas, senhas, grupos, notificações e o script de criar admin |
+| `firestore.rules` | regras de segurança do banco |
+| `manifest.webmanifest`, `sw.js`, `icons/` | PWA: instalação, ícones, offline e notificações |
+| `vendor/` | SDK do Firebase 10.14.1 (cópia local, sem depender de CDN) |
+| `data/eventos.json` | calendário inicial de competições |
+| `.github/workflows/` | testes, publicação no Firebase e criação do administrador |
+
+### Modelo de dados (Firestore)
+```
+profiles/{uid}                 perfil (nome, usuário, papel, grupos)        só o servidor grava
+pushTokens/{token}             aparelhos que recebem notificação
+groups/{gid}                   grupo                                        criado pelo servidor
+groups/{gid}/members/{uid}     participantes e papel no grupo               só o servidor grava
+groups/{gid}/avisos/{id}       avisos do professor
+groups/{gid}/plans/{id}        planilhas
+groups/{gid}/records/{id}      ficha dos alunos
+groups/{gid}/posts/{id}        chat
+avisosGerais/{id}              avisos do administrador para todos
+events/{id}                    competições cadastradas
+```
 
 Versão original (artifact do Claude): https://claude.ai/artifact/Bn7d6NchW1ezgPcLQPunru

@@ -1,12 +1,22 @@
 // Teste do PWA: manifesto, ícones, service worker, modo offline e limpeza ao sair.
 // Requer os emuladores e o servidor local (veja tests/e2e.cjs).
 const { chromium } = require('playwright');
+const path = require('path');
+process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
+process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
+const admin = require(path.join(__dirname, '..', 'functions', 'node_modules', 'firebase-admin'));
+const C = require(path.join(__dirname, '..', 'functions', 'contas'));
 const ROOT = 'http://127.0.0.1:5050/', BASE = ROOT + '?emulador=1';
 const fails = [];
 const check = (ok, msg) => { console.log((ok ? '  ✔ ' : '  ✘ ') + msg); if (!ok) fails.push(msg); };
 (async () => {
   await fetch('http://127.0.0.1:8080/emulator/v1/projects/triconecta-teste/databases/(default)/documents', { method: 'DELETE' });
   await fetch('http://127.0.0.1:9099/emulator/v1/projects/triconecta-teste/accounts', { method: 'DELETE' });
+  // professora já com senha própria (sem a troca obrigatória)
+  admin.initializeApp({ projectId: 'triconecta-teste' });
+  const { uid } = await C.criarConta(admin, { nome: 'Paula Prof', usuario: 'paula.prof', role: 'professor', senha: 'Paula2026ok' });
+  await admin.auth().setCustomUserClaims(uid, { role: 'professor', mustChange: false });
+  await admin.firestore().doc('profiles/' + uid).update({ mustChange: false });
   const man = await (await fetch(ROOT + 'manifest.webmanifest')).json();
   check(man.display === 'standalone' && man.start_url && man.name, 'manifesto válido (standalone, nome, start_url)');
   for (const ic of man.icons) {
@@ -22,24 +32,23 @@ const check = (ok, msg) => { console.log((ok ? '  ✔ ' : '  ✘ ') + msg); if (
   page.on('pageerror', (e) => errs.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|ERR_INTERNET_DISCONNECTED|Could not reach Cloud Firestore/.test(m.text())) errs.push(m.text()); });
   await page.goto(BASE);
-  await page.getByRole('button', { name: 'Entrar com Google' }).waitFor();
+  await page.getByLabel('Usuário').waitFor();
   const sw = await page.evaluate(async () => { const r = await navigator.serviceWorker.ready; return !!r.active; });
   check(sw, 'service worker instalado e ativo');
   const linked = await page.evaluate(() => !!document.querySelector('link[rel=manifest]') && !!document.querySelector('link[rel=apple-touch-icon]'));
   check(linked, 'página aponta para o manifesto e o ícone do iPhone');
 
-  await page.evaluate(() => window.__triTestLogin('pwa-prof', 'Paula Prof'));
-  await page.getByText('Criar meu perfil').waitFor();
-  await page.getByLabel('Seu nome').fill('Paula Prof');
-  await page.getByRole('button', { name: /Sou professor/ }).click();
-  await page.getByRole('button', { name: 'Entrar no TriConecta' }).click();
+  await page.getByLabel('Usuário').fill('paula.prof');
+  await page.getByLabel('Senha', { exact: true }).fill('Paula2026ok');
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click();
   await page.getByText('Olá, Paula').waitFor();
-  await page.getByRole('button', { name: 'Criar grupo' }).first().click();
-  await page.locator('.modal input').first().fill('Grupo Offline');
+  await page.locator('nav.tabs button', { hasText: 'Grupos' }).click();
+  await page.getByRole('button', { name: '+ Criar grupo' }).click();
+  await page.locator('.modal').getByLabel('Nome do grupo').fill('Grupo Offline');
   await page.locator('.modal').getByRole('button', { name: 'Criar grupo' }).click();
-  await page.locator('.code').nth(1).waitFor();
+  await page.getByRole('button', { name: '+ Novo aluno' }).first().waitFor();
   await page.waitForTimeout(1500);
-  const cached = await page.evaluate(async () => (await caches.keys()).length > 0 && !!(await caches.match('./app.js')));
+  const cached = await page.evaluate(async () => (await caches.keys()).length > 0 && !!(await caches.match('./app.js')) && !!(await caches.match('./vendor/firebase-functions-compat.js')));
   check(cached, 'arquivos do app guardados no aparelho');
 
   // sem internet
@@ -58,7 +67,7 @@ const check = (ok, msg) => { console.log((ok ? '  ✔ ' : '  ✘ ') + msg); if (
   await page.locator('nav.tabs button', { hasText: 'Início' }).click();
   await page.locator('button.chip').click();
   await page.locator('.modal').getByRole('button', { name: 'Sair da conta' }).click();
-  await page.getByRole('button', { name: 'Entrar com Google' }).waitFor({ timeout: 15000 });
+  await page.getByLabel('Usuário').waitFor({ timeout: 15000 });
   const leftover = await page.evaluate(async () => {
     const dbs = indexedDB.databases ? await indexedDB.databases() : [];
     return dbs.filter((d) => /firestore.*main/i.test(d.name)).map((d) => d.name);
