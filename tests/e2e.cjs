@@ -3,11 +3,19 @@
 const { chromium } = require('playwright');
 const BASE = process.env.BASE || 'http://127.0.0.1:5050/?emulador=1';
 const fails = [];
+const pages = [];
 const check = (ok, msg) => { console.log((ok ? '  ✔ ' : '  ✘ ') + msg); if (!ok) fails.push(msg); };
 
 async function person(browser, uid, name, role) {
   const ctx = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  await ctx.addInitScript(() => {
+    window.__toasts = [];
+    new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => {
+      if (n.classList && n.classList.contains('toast')) window.__toasts.push(n.textContent);
+    }))).observe(document, { childList: true, subtree: true });
+  });
   const page = await ctx.newPage();
+  pages.push(page);
   page.errors = [];
   page.on('console', (m) => { if (m.type() === 'error') page.errors.push(m.text()); });
   page.on('pageerror', (e) => page.errors.push(String(e)));
@@ -148,4 +156,11 @@ const tab = (page, name) => page.locator('nav.tabs button', { hasText: name }).c
   await browser.close();
   console.log(fails.length ? `\n${fails.length} FALHA(S)` : '\nTUDO OK');
   process.exit(fails.length ? 1 : 0);
-})().catch((e) => { console.error(e); process.exit(1); });
+})().catch(async (e) => {
+  console.error(e);
+  // ajuda a investigar: o que cada tela mostrava na hora da falha
+  for (const p of pages) {
+    try { console.error('--- tela:', (await p.locator('body').innerText()).slice(0, 600).replace(/\n+/g, ' | ')); console.error('erros:', p.errors.slice(0, 5)); console.error('avisos:', await p.evaluate(() => window.__toasts)); console.error('campos:', await p.evaluate(() => [...document.querySelectorAll('.modal input,.modal select')].map((e) => (e.getAttribute('aria-label') || e.type) + '=' + e.value).join(' ; '))); } catch (x) {}
+  }
+  process.exit(1);
+});

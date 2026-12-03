@@ -14,6 +14,7 @@ Aplicativo web que conecta **professores e alunos de triathlon**: treinos, ocorr
 - **Chat do grupo** com os tópicos Geral, Competições, Treinos e Comportamento.
 - **Planilhas de treino** semanais para o grupo todo ou para um aluno.
 - **Ficha do aluno**: resultados de treino, advertências (com o que cumprir), comportamento e notas escolares.
+- **App instalável (PWA)**: no celular aparece a opção **"Instalar app"** (Android/Chrome) ou **Compartilhar → Adicionar à Tela de Início** (iPhone/Safari). Ele abre em tela cheia, com ícone próprio, e **funciona sem internet** com os dados já carregados. O que for enviado offline sobe quando a conexão voltar. Ao sair da conta, os dados guardados no aparelho são apagados.
 - **Calendário de competições** com 73 provas já incluídas (arquivo `data/eventos.json`). Os professores podem cadastrar outras.
 
 ## Segurança
@@ -34,6 +35,7 @@ Outras proteções:
 
 ### Testes
 - `tests/regras.test.mjs`: **49 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
+- `tests/pwa.cjs`: manifesto, ícones, service worker, app abrindo sem internet e limpeza dos dados ao sair.
 - `tests/e2e.cjs`: teste no navegador (Playwright) com professor, aluno e intruso. Cobre criar grupo, entrar com código, chat em tempo real, planilha, advertência, nota, 10 tentativas de ataque pelo console e remoção de participante.
 
 ```bash
@@ -65,6 +67,7 @@ No Google Cloud Console (**APIs e serviços → Credenciais**), restrinja a chav
 |---|---|
 | `index.html`, `style.css`, `app.js` | o aplicativo (HTML, CSS e JavaScript puros) |
 | `firebase-config.js` | configuração do projeto Firebase |
+| `manifest.webmanifest`, `sw.js`, `icons/` | PWA: instalação, ícones e funcionamento offline |
 | `vendor/` | SDK do Firebase 10.14.1 (cópia local, sem depender de CDN) |
 | `data/eventos.json` | calendário inicial de competições |
 | `firestore.rules` | regras de segurança do banco |
@@ -90,6 +93,14 @@ npm run emulador
 ```bash
 python3 -m http.server 5050 --bind 127.0.0.1
 ```
-Abra `http://127.0.0.1:5050/?emulador=1`.
+Abra `http://127.0.0.1:5050/?emulador=1`. Para os testes de navegador:
+```bash
+node tests/e2e.cjs
+```
+```bash
+node tests/pwa.cjs
+```
+
+> Ao publicar uma mudança no app, aumente `VERSAO` em `sw.js` (ex.: `triconecta-v2`) para os celulares baixarem a versão nova.
 
 Versão original (artifact do Claude): https://claude.ai/artifact/Bn7d6NchW1ezgPcLQPunru

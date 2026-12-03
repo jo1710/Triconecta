@@ -71,7 +71,7 @@ function modal(title,body,wide){
   var box=h('div',{class:'modal'+(wide?' wide':''),role:'dialog','aria-modal':'true','aria-label':title},h('h3',null,title),body);
   ov.append(box);document.body.append(ov);
   function close(){ov.remove()}
-  var f=box.querySelector('input,select,textarea');if(f)setTimeout(function(){try{f.focus()}catch(e){}},30);
+  var f=box.querySelector('input,select,textarea');if(f){try{f.focus()}catch(e){}}
   return {close:close,box:box};
 }
 function confirmBox(msg,yesLabel,onYes){
@@ -97,17 +97,26 @@ function a_delay(){var a=document.activeElement;return (a&&a.id!=='chatin'&&a.cl
 
 /* ---------- data ---------- */
 var errShown=false;
-function onErr(e){console.error(e);if(!errShown){errShown=true;toast('Falha ao carregar alguns dados. Recarregue a página.')}}
+function onErr(e){if(S.leaving)return;console.error(e);if(!errShown){errShown=true;toast('Falha ao carregar alguns dados. Recarregue a página.')}}
 function snapMap(snap){var o={};snap.docs.forEach(function(d){o[d.id]=d.data()});return o}
 function snapList(snap,gid){return snap.docs.map(function(d){var o=Object.assign({id:d.id},d.data());if(gid)o.groupId=gid;return o})}
 var subs={},parts={plans:{},records:{},posts:{}},fsEvents=[],staticEvents=[];
 function gpath(gid,sub){return 'groups/'+gid+(sub?'/'+sub:'')}
 function startSubs(){
-  db.doc('profiles/'+S.uid).onSnapshot(function(s){
+  var lastMe='';
+  db.doc('profiles/'+S.uid).onSnapshot({includeMetadataChanges:true},function(s){
+    /* com o cache offline o perfil chega duas vezes (aparelho e servidor): só redesenha se mudou,
+       para não apagar o que a pessoa está digitando na tela de criar perfil */
+    /* enquanto a gravação do perfil (ex.: entrar/criar grupo) não foi confirmada pelo servidor,
+       não começa a ler o grupo novo: o servidor ainda negaria a leitura */
+    S.mePending=s.metadata.hasPendingWrites;
+    var key=(s.exists?JSON.stringify(s.data()):'-')+(S.mePending?'*':'');
+    if(S.ready&&key===lastMe)return;
+    lastMe=key;
     S.me=s.exists?s.data():null;S.ready=true;
     if(S.me)S.me.uid=S.uid;
     syncSubs();schedule();
-  },function(e){console.error(e);S.gate='Não foi possível carregar seu perfil. Recarregue a página.';render()});
+  },function(e){if(S.leaving)return;console.error(e);S.gate='Não foi possível carregar seu perfil. Recarregue a página.';render()});
   db.collection('events').onSnapshot(function(s){fsEvents=snapList(s);mergeEvents();schedule()},onErr);
   fetch('data/eventos.json',{cache:'no-cache'}).then(function(r){return r.ok?r.json():[]}).then(function(list){
     staticEvents=(Array.isArray(list)?list:[]).map(function(e){e.url=httpsOnly(e.url);return e});mergeEvents();schedule();
@@ -131,6 +140,7 @@ function collect(){
 var pending={};
 function lostGroup(gid){
   return function(e){
+    if(S.leaving)return;
     if(!(e&&e.code==='permission-denied')){onErr(e);return}
     if(pending[gid])return;
     /* Pode ser só um atraso (o grupo acabou de ser criado/aceito no servidor) ou a pessoa
@@ -158,6 +168,7 @@ function syncSubs(){
     var coach=isCoach(),uid=S.uid;
     myGids().forEach(function(gid){
       if(pending[gid])return;
+      if(S.mePending&&navigator.onLine&&!subs['g|'+gid])return; /* grupo novo ainda não confirmado */
       var err=lostGroup(gid);
       want['g|'+gid]=function(){return db.doc(gpath(gid)).onSnapshot(function(s){if(s.exists)S.groups[gid]=s.data();else delete S.groups[gid];schedule()},err)};
       want['m|'+gid]=function(){return db.collection(gpath(gid,'members')).onSnapshot(function(s){S.members[gid]=snapMap(s);collect();schedule()},err)};
@@ -198,7 +209,9 @@ function render(){
   if(S.gate){root.append(gateView(S.gate));return}
   if(S.login){root.append(loginView());return}
   if(!S.ready){root.append(h('div',{class:'center muted'},'Carregando…'));return}
-  if(!S.me){root.append(onboarding());return}
+  /* a tela de criar perfil é montada uma vez e reaproveitada, para não perder o que foi digitado */
+  if(!S.me){if(!S.onbEl)S.onbEl=onboarding();root.append(S.onbEl);return}
+  S.onbEl=null;
   root.append(header(),h('main',{id:'view',class:'view'},currentView()));
   var log=$('#chatlog');
   if(log){
@@ -285,6 +298,7 @@ function viewInicio(){
   var gs=myGroups();
   wrap.append(h('div',{class:'hero'},h('h1',null,'Olá, '+S.me.name.split(' ')[0]+'!'),
     h('p',null,isCoach()?'Seus alunos, treinos e ocorrências de hoje.':'Seus treinos, sua ficha e o que vem por aí.')));
+  var ic=installCard();if(ic)wrap.append(ic);
   if(!gs.length){
     wrap.append(h('div',{class:'card stack'},h('h3',null,isCoach()?'Comece criando seu primeiro grupo':'Entre no grupo da sua escolinha'),
       h('p',{class:'muted'},isCoach()?'Crie o grupo da escolinha ou associação e passe o código para os alunos.':'Peça o código de 6 letras ao seu professor.'),
@@ -708,6 +722,32 @@ function newEvent(){
   m=modal('Adicionar competição',body);
 }
 
+/* ---------- instalar (PWA) ---------- */
+var installEvt=null,installHidden=false;
+try{installHidden=localStorage.getItem('tri-sem-instalar')==='1'}catch(e){}
+function isStandalone(){return (window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone===true}
+function isIOS(){return /iphone|ipad|ipod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1)}
+function installCard(){
+  if(isStandalone()||installHidden)return null;
+  if(!installEvt&&!isIOS())return null;
+  var close=h('button',{class:'btn sm','aria-label':'Dispensar',onclick:function(){installHidden=true;try{localStorage.setItem('tri-sem-instalar','1')}catch(e){}render()}},'Agora não');
+  var body;
+  if(installEvt){
+    body=h('div',{class:'row'},h('button',{class:'btn pri',onclick:async function(){
+      var ev=installEvt;installEvt=null;
+      try{ev.prompt();var r=await ev.userChoice;if(r&&r.outcome==='accepted')toast('TriConecta instalado! Procure o ícone na tela inicial.')}catch(e){console.error(e)}
+      render();
+    }},'📲 Instalar app'),close);
+  }else{
+    body=h('div',null,h('p',{class:'small',style:'margin:4px 0 8px'},'No iPhone: toque em Compartilhar (□↑) no Safari e depois em “Adicionar à Tela de Início”.'),close);
+  }
+  return h('div',{class:'card stack'},h('h3',null,'Instale o TriConecta no celular'),h('div',{class:'muted small'},'Abre em tela cheia, com ícone próprio, e funciona mesmo sem internet.'),body);
+}
+window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();installEvt=e;schedule()});
+window.addEventListener('appinstalled',function(){installEvt=null;schedule()});
+function netBanner(){banner(navigator.onLine?'':'Você está sem internet. Mostrando o que já estava salvo; o que você enviar sobe quando a conexão voltar.')}
+window.addEventListener('online',netBanner);window.addEventListener('offline',netBanner);
+
 /* ---------- login ---------- */
 function loginView(){
   var btn=h('button',{class:'btn pri',style:'font-size:16px;padding:10px 18px',onclick:async function(){
@@ -722,17 +762,21 @@ function loginView(){
   }},'Entrar com Google');
   return h('div',{class:'view'},h('div',{class:'hero'},h('h1',null,'TriConecta'),h('p',null,'Professores e alunos de triathlon conectados: treinos, ocorrências, grupos e competições em um só lugar.')),
     h('div',{class:'card stack',style:'margin-top:14px;text-align:center'},h('p',null,'Entre com sua conta Google para continuar.'),h('div',null,btn),
-      h('p',{class:'muted small'},'Usamos só o seu nome e e-mail para identificar você. As informações dos alunos ficam visíveis apenas para os professores do grupo e para o próprio aluno.')));
+      h('p',{class:'muted small'},'Usamos só o seu nome e e-mail para identificar você. As informações dos alunos ficam visíveis apenas para os professores do grupo e para o próprio aluno.')),
+    h('div',{style:'margin-top:14px'},installCard()));
 }
 function logout(){
+  S.leaving=true;
   Object.keys(subs).forEach(function(k){try{subs[k]()}catch(e){}delete subs[k]});
-  auth.signOut().then(function(){location.reload()});
+  /* apaga os dados guardados no aparelho, para o próximo usuário não ver nada */
+  auth.signOut().then(function(){return db.terminate()}).then(function(){return db.clearPersistence()}).catch(function(e){console.error(e)}).then(function(){location.reload()});
 }
 
 /* ---------- boot ---------- */
 function configOk(c){return c&&c.apiKey&&c.projectId&&!/COLE_AQUI/.test(c.apiKey+c.projectId)}
 function boot(){
   render();
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(function(e){console.warn('Service worker:',e)});
   var cfg=window.TRI_FIREBASE_CONFIG;
   var emu=/^(localhost|127\.0\.0\.1)$/.test(location.hostname)&&/[?&]emulador=1\b/.test(location.search);
   if(emu)cfg={apiKey:'emulador',authDomain:'localhost',projectId:'triconecta-teste'};
@@ -745,6 +789,8 @@ function boot(){
     /* só no emulador local: login de teste automatizado */
     window.__triTestLogin=function(uid,name){return auth.signInWithCredential(firebase.auth.GoogleAuthProvider.credential(JSON.stringify({sub:uid,email:uid+'@teste.dev',email_verified:true,name:name||uid})))};
   }
+  db.enablePersistence({synchronizeTabs:true}).catch(function(e){console.warn('Sem cache offline:',e&&e.code)});
+  netBanner();
   auth.getRedirectResult().catch(function(e){console.error(e)});
   var started=false;
   auth.onAuthStateChanged(function(u){
