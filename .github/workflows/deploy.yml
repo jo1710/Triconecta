@@ -26,6 +26,12 @@ jobs:
           SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
           if [ -z "$SA" ]; then echo "::error::Falta o segredo FIREBASE_SERVICE_ACCOUNT (veja o README)."; exit 1; fi
+          # confere o formato sem mostrar o conteúdo
+          printf '%s' "$SA" | jq -e . >/dev/null 2>&1 || { echo "::error::FIREBASE_SERVICE_ACCOUNT não é um JSON válido. Copie do { inicial até o } final, sem nada antes ou depois."; exit 1; }
+          printf '%s' "$SA" | jq -e '.type == "service_account"' >/dev/null || { echo "::error::O JSON não é de conta de serviço (falta \"type\": \"service_account\")."; exit 1; }
+          printf '%s' "$SA" | jq -e '.private_key | startswith("-----BEGIN PRIVATE KEY-----")' >/dev/null || { echo "::error::O JSON está sem a private_key completa."; exit 1; }
+          echo "Projeto da credencial: $(printf '%s' "$SA" | jq -r .project_id)"
+          echo "Conta: $(printf '%s' "$SA" | jq -r .client_email)"
       - name: Instalar dependências das funções
         run: npm ci --prefix functions || npm install --prefix functions
       - name: Publicar funções e regras
