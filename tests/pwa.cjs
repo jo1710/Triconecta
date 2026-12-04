@@ -4,7 +4,7 @@ const { chromium } = require('playwright');
 const path = require('path');
 process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099';
 process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
-const admin = require(path.join(__dirname, '..', 'functions', 'node_modules', 'firebase-admin'));
+const admin = require(path.join(__dirname, '..', 'functions', 'admin'));
 const C = require(path.join(__dirname, '..', 'functions', 'contas'));
 const ROOT = 'http://127.0.0.1:5050/', BASE = ROOT + '?emulador=1';
 const fails = [];

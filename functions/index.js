@@ -5,7 +5,7 @@
 'use strict';
 const { onCall, HttpsError } = require('firebase-functions/v2/https');
 const { setGlobalOptions } = require('firebase-functions/v2');
-const admin = require('firebase-admin');
+const admin = require('./admin');
 const { FieldValue } = require('firebase-admin/firestore');
 const C = require('./contas');
 

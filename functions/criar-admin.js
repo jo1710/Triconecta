@@ -3,7 +3,7 @@
 // Precisa de credenciais do projeto (GOOGLE_APPLICATION_CREDENTIALS) ou do emulador.
 // A senha informada é provisória: no primeiro login o app pede uma senha nova.
 'use strict';
-const admin = require('firebase-admin');
+const admin = require('./admin');
 const C = require('./contas');
 
 async function main() {

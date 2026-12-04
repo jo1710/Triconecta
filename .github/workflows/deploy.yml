@@ -42,5 +42,5 @@ jobs:
         run: |
           printf '%s' "$SA" | tr -d '\r\n' > "$RUNNER_TEMP/sa.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
-          npx --yes firebase-tools@13 deploy --only functions,firestore:rules --project triconecta-bdb64 --force --non-interactive
+          npx --yes firebase-tools@15 deploy --only functions,firestore:rules --project triconecta-bdb64 --force --non-interactive
           rm -f "$RUNNER_TEMP/sa.json"
