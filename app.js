@@ -397,15 +397,26 @@ function pwFields(){
 function ownPasswordModal(){
   var m,f=pwFields();
   var go=h('button',{class:'btn pri',onclick:async function(){var p=f.check();if(!p)return;
-    if(await callSafe('trocarSenha',{novaSenha:p},go)){m.close();toast('Senha alterada.')}}},'Salvar nova senha');
+    if(await callSafe('trocarSenha',{novaSenha:p},go)){m.close();if(await reentrar(p))toast('Senha alterada.')}}},'Salvar nova senha');
   m=modal('Trocar minha senha',h('div',{class:'stack'},fld('Nova senha',f.a),fld('Confirme a nova senha',f.b),h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go)));
+}
+/* trocar a senha encerra a sessão no Firebase: entra de novo com a senha nova (token novo, já com o papel atualizado) */
+async function reentrar(senha){
+  var email=auth.currentUser&&auth.currentUser.email;
+  try{await auth.signInWithEmailAndPassword(email,senha);return true}
+  catch(e){
+    console.error(e);
+    try{sessionStorage.setItem('tri-aviso','Senha salva! Entre de novo com a sua senha nova.')}catch(x){}
+    logout();return false;
+  }
 }
 function changePasswordView(){
   var f=pwFields();
   var go=h('button',{class:'btn pri',onclick:async function(){
     var p=f.check();if(!p)return;
     if(await callSafe('trocarSenha',{novaSenha:p},go)){
-      await auth.currentUser.getIdToken(true);
+      go.disabled=true;
+      if(!(await reentrar(p)))return;
       S.mustChange=false;toast('Senha criada! Bem-vindo(a) ao TriConecta.');
       startSubs();render();
     }}},'Criar minha senha');
@@ -1064,7 +1075,14 @@ function boot(){
     if(started)return;
     S.login=false;S.uid=u.uid;
     var tok=null;
-    try{tok=await u.getIdTokenResult()}catch(e){console.error(e)}
+    try{tok=await u.getIdTokenResult()}catch(e){
+      console.error(e);
+      /* sessão encerrada no servidor (senha trocada ou redefinida, conta desativada): volta para o login */
+      if(e&&/user-token-expired|user-disabled|user-not-found|invalid-user-token/.test(e.code||'')){
+        try{sessionStorage.setItem('tri-aviso',e.code==='auth/user-disabled'?'Seu acesso está desativado. Fale com seu professor.':'Sua sessão terminou. Entre de novo com seu usuário e senha.')}catch(x){}
+        logout();return;
+      }
+    }
     if(!tok){S.gate='Não foi possível verificar sua conta. Recarregue a página.';render();return}
     var role=tok.claims.role;
     if(['admin','professor','aluno'].indexOf(role)<0){

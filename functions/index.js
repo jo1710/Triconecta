@@ -125,6 +125,8 @@ exports.trocarSenha = onCall(async (req) => {
   const p = await perfil(a.uid);
   await auth.updateUser(a.uid, { password: nova });
   await auth.setCustomUserClaims(a.uid, { role: p.role, mustChange: false });
+  // a troca de senha desconecta os outros aparelhos; o app entra de novo com a senha nova
+  await auth.revokeRefreshTokens(a.uid);
   await db.doc(`profiles/${a.uid}`).update({ mustChange: false });
   return { ok: true };
 });
