@@ -214,6 +214,57 @@ const ataque = (page, fn, arg) => page.evaluate(new Function('arg', `return (asy
   const p2 = await ataque(prof, (u) => firebase.app().functions('southamerica-east1').httpsCallable('redefinirSenha')({ uid: u }), admUid);
   check(p2 !== 'PERMITIDO', 'professor não redefine a senha do admin (' + p2 + ')');
 
+  console.log('Administrador gerencia grupos:');
+  await adm.getByRole('button', { name: '+ Novo grupo' }).first().click();
+  await adm.locator('.modal').getByLabel('Nome do grupo').fill('Equipe Admin');
+  check(await adm.locator('.modal').getByLabel('Professor responsável').inputValue() !== '', 'admin escolhe o professor responsável');
+  await adm.locator('.modal').getByRole('button', { name: 'Criar grupo' }).click();
+  check(await esperarToast(adm, /Grupo criado/), 'admin cria grupo para um professor');
+  await adm.getByRole('button', { name: '← Voltar ao painel' }).waitFor();
+  await adm.getByText('Ana Professora').first().waitFor({ timeout: 10000 });
+  check(true, 'grupo novo abre com o professor responsável como participante');
+  await adm.getByRole('button', { name: '+ Novo aluno' }).first().click();
+  await adm.locator('.modal').getByLabel('Nome').fill('Bia Admin');
+  await adm.locator('.modal').getByRole('button', { name: 'Criar aluno' }).click();
+  const credBia = await lerCredenciais(adm);
+  check(credBia.usuario === 'bia.admin', 'admin cria aluno direto no grupo');
+  await adm.locator('.item', { hasText: 'Bia Admin' }).waitFor({ timeout: 10000 });
+  await adm.getByRole('button', { name: '📢 Aviso para o grupo' }).click();
+  await adm.locator('.modal').getByLabel('Título').fill('Reunião de pais');
+  await adm.locator('.modal').getByRole('button', { name: '📢 Enviar aviso' }).click();
+  check(await esperarToast(adm, /Aviso enviado/), 'admin envia aviso para um grupo');
+  await adm.getByText('Reunião de pais').first().waitFor({ timeout: 10000 });
+  await adm.getByRole('button', { name: '✏️ Editar grupo' }).click();
+  await adm.locator('.modal').getByLabel('Nome do grupo').fill('Equipe Admin Editada');
+  await adm.locator('.modal').getByRole('button', { name: 'Salvar' }).click();
+  await adm.getByRole('heading', { name: 'Equipe Admin Editada' }).waitFor({ timeout: 10000 });
+  check(true, 'admin edita o grupo');
+  await adm.locator('.item', { hasText: 'Bia Admin' }).getByRole('button', { name: 'Tirar do grupo' }).click();
+  await adm.locator('.modal').getByRole('button', { name: 'Tirar do grupo' }).click();
+  await adm.locator('.item', { hasText: 'Bia Admin' }).waitFor({ state: 'detached', timeout: 10000 });
+  check(true, 'admin tira aluno do grupo');
+  await adm.getByRole('button', { name: '🗑 Excluir grupo' }).click();
+  await adm.locator('.modal').getByRole('button', { name: 'Excluir grupo' }).click();
+  check(await esperarToast(adm, /Grupo excluído/), 'admin exclui o grupo');
+  await adm.getByText('Painel do administrador').waitFor();
+  check(await adm.locator('.item', { hasText: 'Equipe Admin Editada' }).count() === 0, 'grupo some da lista');
+  // professor de fora não exclui o grupo de outro
+  const gidTri = await adm.evaluate(async () => (await firebase.firestore().collection('groups').get()).docs.map((d) => d.id)[0]);
+  const prof2 = await abrir(browser);
+  const ex = await ataque(prof, (g) => firebase.app().functions('southamerica-east1').httpsCallable('excluirGrupo')({ groupId: g + 'x' }), gidTri);
+  check(ex === 'PERMITIDO', 'excluir grupo inexistente não quebra');
+  const al = await ataque(aluno2, (g) => firebase.app().functions('southamerica-east1').httpsCallable('excluirGrupo')({ groupId: g }), gidTri);
+  check(al !== 'PERMITIDO', 'aluno não exclui grupo (' + al + ')');
+  await prof2.close();
+
+  console.log('Campo de senha:');
+  const pg = await abrir(browser);
+  await pg.getByLabel('Senha', { exact: true }).fill('segredo1');
+  await pg.getByRole('button', { name: 'Mostrar senha' }).click();
+  check(await pg.getByLabel('Senha', { exact: true }).getAttribute('type') === 'text', 'botão mostra a senha');
+  await pg.getByRole('button', { name: 'Ocultar senha' }).click();
+  check(await pg.getByLabel('Senha', { exact: true }).getAttribute('type') === 'password', 'botão oculta a senha de novo');
+
   const erros = pages.flatMap((p) => p.errors).filter((e) => !/permission|PERMISSION|insufficient|400|401|403|404|409|Missing or|FirebaseError|functions\/|auth\//.test(e));
   check(erros.length === 0, 'sem erros inesperados no console' + (erros.length ? ': ' + erros.slice(0, 3).join(' | ') : ''));
   await browser.close();

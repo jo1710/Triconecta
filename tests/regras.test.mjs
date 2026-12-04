@@ -132,6 +132,9 @@ describe('grupos e participantes (só o servidor cria)', () => {
     await assertSucceeds(db(PROF).doc(`groups/${GID}`).update({ name: 'Tri Kids 2' }));
     await assertFails(db(PROF).doc(`groups/${GID}`).update({ ownerId: PROF2 }));
     await assertFails(db(ALUNO).doc(`groups/${GID}`).update({ name: 'hack' }));
+    await assertSucceeds(db(ADMIN).doc(`groups/${GID}`).update({ name: 'Editado pelo admin', city: 'Fortaleza' }));
+    await assertFails(db(ADMIN).doc(`groups/${GID}`).update({ ownerId: PROF2 }));
+    await assertFails(db(PROF2).doc(`groups/${GID}`).update({ name: 'hack' }));
   });
 });
 
@@ -208,6 +211,13 @@ describe('avisos', () => {
     await assertFails(db(PROF).collection(A).add(aviso(PROF, { notified: true })));
     await assertFails(db(PROF).collection(A).add(aviso(ALUNO)));
     await assertFails(db(PROF).doc(`${A}/a1`).update({ text: 'editado' }));
+  });
+  test('admin lê, publica e apaga avisos de qualquer grupo', async () => {
+    await assertSucceeds(db(ADMIN).collection(A).get());
+    await assertSucceeds(db(ADMIN).collection(A).add(aviso(ADMIN)));
+    await assertFails(db(ADMIN).collection(A).add(aviso(PROF)));
+    await assertSucceeds(db(ADMIN).doc(`${A}/a1`).delete());
+    await assertFails(db(PROF2).doc(`${A}/a1`).delete());
   });
   test('aviso geral: só o admin publica; todos leem', async () => {
     await assertSucceeds(db(ADMIN).collection('avisosGerais').add(aviso(ADMIN)));

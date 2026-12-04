@@ -188,19 +188,22 @@ exports.excluirUsuario = onCall(async (req) => {
 
 /* ---------- grupos ---------- */
 const TIPOS = ['Escolinha', 'Associação', 'Equipe', 'Clube'];
+// O professor cria o próprio grupo; o administrador cria um grupo para um professor (donoUid).
 exports.criarGrupo = onCall(async (req) => {
   const a = exigirAtivo(req);
-  if (a.token.role !== 'professor') throw new HttpsError('permission-denied', 'Apenas professores criam grupos.');
+  if (!['professor', 'admin'].includes(a.token.role)) throw new HttpsError('permission-denied', 'Apenas professores criam grupos.');
   const nome = nomeValido(req.data.nome);
   const kind = TIPOS.includes(req.data.kind) ? req.data.kind : 'Escolinha';
   const city = String(req.data.city || '').trim().slice(0, 60), desc = String(req.data.desc || '').trim().slice(0, 400);
-  const p = await perfil(a.uid);
+  const dono = a.token.role === 'admin' ? idValido(req.data.donoUid, 'Professor responsável') : a.uid;
+  const p = await perfil(dono);
+  if (p.role !== 'professor') throw new HttpsError('invalid-argument', 'O responsável pelo grupo precisa ser um professor.');
   if ((p.groupIds || []).length >= 30) throw new HttpsError('resource-exhausted', 'Limite de 30 grupos por pessoa.');
   const ref = db.collection('groups').doc();
   // grupo e participação do dono gravados juntos: ou tudo, ou nada
   const b = db.batch();
-  b.set(ref, { name: nome, kind, city, desc, ownerId: a.uid, createdAt: Date.now() });
-  await colocarNoGrupo(ref.id, a.uid, p, b);
+  b.set(ref, { name: nome, kind, city, desc, ownerId: dono, createdAt: Date.now() });
+  await colocarNoGrupo(ref.id, dono, p, b);
   await b.commit();
   return { groupId: ref.id };
 });
@@ -243,6 +246,22 @@ exports.removerDoGrupo = onCall(async (req) => {
   b.delete(db.doc(`groups/${gid}/members/${uid}`));
   b.update(db.doc(`profiles/${uid}`), { groupIds: FieldValue.arrayRemove(gid) });
   await b.commit();
+  return { ok: true };
+});
+
+// Exclui o grupo com tudo dentro (planilhas, fichas, chat, avisos). Só o administrador ou o dono.
+exports.excluirGrupo = onCall(async (req) => {
+  const a = exigirProfOuAdmin(req);
+  const gid = idValido(req.data.groupId, 'Grupo');
+  const ref = db.doc(`groups/${gid}`);
+  const g = await ref.get();
+  if (!g.exists) return { ok: true };
+  if (a.token.role !== 'admin' && g.data().ownerId !== a.uid) throw new HttpsError('permission-denied', 'Só o dono do grupo ou o administrador podem excluí-lo.');
+  const membros = await ref.collection('members').get();
+  const b = db.batch();
+  membros.docs.forEach((m) => b.update(db.doc(`profiles/${m.id}`), { groupIds: FieldValue.arrayRemove(gid) }));
+  await b.commit();
+  await db.recursiveDelete(ref);
   return { ok: true };
 });
 

@@ -11,7 +11,7 @@ Ninguém cria a própria conta e ninguém escolhe o próprio papel:
 
 | Quem | Criado por | O que faz |
 |---|---|---|
-| **Administrador** (você) | workflow "Criar administrador" no GitHub | painel com todos os professores, alunos e grupos; cria professores; redefine senhas; desativa e exclui contas; envia **aviso para todos**; cadastra competições |
+| **Administrador** (você) | workflow "Criar administrador" no GitHub | painel com todos os professores, alunos e grupos; cria professores, grupos e alunos; edita e exclui grupos; manda avisos para um grupo; redefine senhas; desativa e exclui contas; envia **aviso para todos**; cadastra competições |
 | **Professor** | administrador, no painel | cria grupos; **cria os alunos** (usuário e senha); redefine a senha, desativa e exclui os seus alunos; publica planilhas; registra a ficha; envia avisos ao grupo; cadastra competições |
 | **Aluno** | professor | vê o grupo, os avisos, as planilhas, a própria ficha e o calendário de competições; usa o chat do grupo |
 
@@ -85,8 +85,8 @@ No Google Cloud Console, em **APIs e serviços → Credenciais**, restrinja a ch
 - **Proteções da página**: Content-Security-Policy, sem HTML montado a partir de texto digitado.
 
 ### Testes
-- `tests/regras.test.mjs`: **30 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
-- `tests/e2e.cjs`: **41 verificações** no navegador com os emuladores (auth, firestore e functions):
+- `tests/regras.test.mjs`: **31 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
+- `tests/e2e.cjs`: **54 verificações** no navegador com os emuladores (auth, firestore e functions):
   - admin, professor e aluno no primeiro acesso, com troca de senha;
   - criar professor, grupo e aluno;
   - avisos e notificações;

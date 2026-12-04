@@ -63,7 +63,7 @@ service cloud.firestore {
     match /groups/{gid} {
       allow read: if isMember(gid) || isAdmin();
       allow create, delete: if false;
-      allow update: if active() && resource.data.ownerId == me()
+      allow update: if (isAdmin() || (active() && resource.data.ownerId == me()))
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'kind', 'city', 'desc'])
         && str(request.resource.data.name, 1, 60)
         && request.resource.data.kind in ['Escolinha', 'Associação', 'Equipe', 'Clube']
@@ -78,15 +78,15 @@ service cloud.firestore {
 
       // ---- avisos do professor para o grupo ----
       match /avisos/{aid} {
-        allow read: if isMember(gid);
-        allow create: if isCoach(gid)
+        allow read: if isMember(gid) || isAdmin();
+        allow create: if (isCoach(gid) || isAdmin())
           && request.resource.data.keys().hasOnly(['authorId', 'title', 'text', 'ts'])
           && request.resource.data.authorId == me()
           && str(request.resource.data.title, 1, 100)
           && optStr(request.resource.data.text, 2000)
           && recentMillis(request.resource.data.ts);
         allow update: if false;
-        allow delete: if isCoach(gid) && (resource.data.authorId == me() || groupOwner(gid) == me());
+        allow delete: if isAdmin() || (isCoach(gid) && (resource.data.authorId == me() || groupOwner(gid) == me()));
       }
 
       // ---- planilhas de treino ----

@@ -8,7 +8,7 @@ var BEH={otimo:['Ótimo','ok'],bom:['Bom','ok'],regular:['Regular','amber'],ruim
 var KINDS=['Escolinha','Associação','Equipe','Clube'];
 var TOPICS={geral:['💬','Geral','Avisos e conversa livre do grupo.'],competicoes:['🏁','Competições','Provas, inscrições, viagens e resultados. Dá para compartilhar uma competição do calendário.'],treinos:['📋','Treinos','Dúvidas sobre planilhas, feedback e ajustes de treino.'],comportamento:['🙂','Comportamento','Combinados de conduta, disciplina e convivência. Evite expor um aluno na frente da turma: registros individuais ficam na ficha do aluno.']};
 
-var S={uid:null,me:null,profiles:{},groups:{},members:{},plans:[],records:[],events:[],posts:[],avisos:[],avisosGerais:[],allProfiles:{},allGroups:{},login:false,mustChange:false,
+var S={uid:null,me:null,profiles:{},groups:{},members:{},plans:[],records:[],events:[],posts:[],avisos:[],avisosGerais:[],allProfiles:{},allGroups:{},adminG:null,adminMembers:{},adminAvisos:{},login:false,mustChange:false,
   tab:'inicio',gsel:null,asel:null,agrp:null,fsub:'resultado',ev:{scope:'todas',sport:'todas',level:'base',state:'todas',q:'',past:false},tgrp:'todas',gate:null,ready:false};
 var db=null,auth=null;
 
@@ -163,6 +163,11 @@ function syncSubs(){
   if(S.me&&isAdmin()){
     want['admin|profiles']=function(){return db.collection('profiles').onSnapshot(function(s){S.allProfiles=snapMap(s);schedule()},onErr)};
     want['admin|groups']=function(){return db.collection('groups').onSnapshot(function(s){S.allGroups=snapMap(s);schedule()},onErr)};
+    var ag=S.adminG;
+    if(ag){
+      want['am|'+ag]=function(){return db.collection(gpath(ag,'members')).onSnapshot(function(s){S.adminMembers[ag]=snapMap(s);schedule()},function(e){if(!S.leaving)console.warn(e)})};
+      want['aa|'+ag]=function(){return db.collection(gpath(ag,'avisos')).orderBy('ts','desc').limit(50).onSnapshot(function(s){S.adminAvisos[ag]=snapList(s,ag);schedule()},function(e){if(!S.leaving)console.warn(e)})};
+    }
   }
   if(S.me&&!isAdmin()){
     var coach=isCoach(),uid=S.uid;
@@ -242,7 +247,8 @@ function newAccountModal(kind,groupId){
   user.addEventListener('input',function(){touched=true;user.value=user.value.toLowerCase().replace(/\s/g,'')});
   var gsel=null;
   if(kind==='aluno'){
-    var gs=myGroups();
+    var gs=isAdmin()?adminGroups():myGroups().filter(function(g){return iAmCoachOf(g.id)});
+    if(!gs.length){toast(isAdmin()?'Crie um grupo antes de cadastrar alunos.':'Crie um grupo antes.');return}
     gsel=sel(gs.map(function(g){return [g.id,g.name]}),groupId||(gs[0]&&gs[0].id),{'aria-label':'Grupo'});
   }
   var go=h('button',{class:'btn pri',onclick:async function(){
@@ -277,7 +283,9 @@ function accountActions(uid,p,after){
 function avisoModal(groupId){
   var m,t=h('input',{type:'text',maxlength:'100',placeholder:'Ex.: Treino de sábado cancelado'}),x=h('textarea',{maxlength:'2000',placeholder:'Escreva o aviso'});
   var checks=[],sec=null;
-  if(!isAdmin()){
+  var geral=isAdmin()&&!groupId;
+  if(isAdmin()&&groupId){checks.push([groupId,{checked:true}])}
+  else if(!isAdmin()){
     var gs=myGroups().filter(function(g){var me=S.members[g.id]&&S.members[g.id][S.uid];return me&&me.role==='professor'});
     sec=h('div',null,h('div',{class:'muted small',style:'font-weight:600;margin-bottom:4px'},'Enviar para'),gs.map(function(g){
       var cb=h('input',{type:'checkbox'});cb.checked=!groupId||groupId===g.id;checks.push([g.id,cb]);
@@ -288,7 +296,7 @@ function avisoModal(groupId){
     if(!title){toast('Dê um título ao aviso.');return}
     go.disabled=true;
     try{
-      if(isAdmin()){
+      if(geral){
         var ref=db.collection('avisosGerais').doc();
         await ref.set({authorId:S.uid,title:title,text:text,ts:Date.now()});notify('aviso-geral',ref.id);
       }else{
@@ -302,9 +310,9 @@ function avisoModal(groupId){
     }catch(e){console.error(e);toast('Não foi possível enviar o aviso.');go.disabled=false}
   }},'📢 Enviar aviso');
   var body=h('div',{class:'stack'},fld('Título',t),fld('Mensagem',x),sec,
-    h('p',{class:'muted small'},isAdmin()?'Vai para todos os professores e alunos do TriConecta, com notificação.':'Os participantes recebem uma notificação no celular.'),
+    h('p',{class:'muted small'},geral?'Vai para todos os professores e alunos do TriConecta, com notificação.':'Os participantes recebem uma notificação no celular.'),
     h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go));
-  m=modal(isAdmin()?'Aviso para todos':'Novo aviso',body);
+  m=modal(geral?'Aviso para todos':'Aviso para o grupo',body);
 }
 function avisosList(list,max,canDelete){
   var c=h('div',{class:'list'});
@@ -385,6 +393,16 @@ function editProfile(){
       h('div',{class:'row'},h('button',{class:'btn',onclick:function(){m.close();ownPasswordModal()}},'🔑 Trocar minha senha'),h('button',{class:'btn',onclick:function(){m.close()}},'Fechar'))));
   m=modal('Minha conta',body);
 }
+/* campo de senha com botão de mostrar/ocultar */
+function pwBox(input){
+  var eye=h('button',{type:'button',class:'pw-eye','aria-label':'Mostrar senha',title:'Mostrar senha'},'👁');
+  eye.onclick=function(e){e.preventDefault();var show=input.type==='password';input.type=show?'text':'password';
+    eye.textContent=show?'🙈':'👁';eye.setAttribute('aria-label',show?'Ocultar senha':'Mostrar senha');eye.title=eye.getAttribute('aria-label');input.focus()};
+  return h('div',{class:'pw'},input,eye);
+}
+/* rótulo ligado só ao campo (o botão de olho fica fora do nome do campo) */
+var pwSeq=0;
+function pwFld(label,input){input.id=input.id||('pw'+(++pwSeq));return h('div',{class:'fld'},h('label',{for:input.id},h('span',null,label)),pwBox(input))}
 function pwFields(){
   var a=h('input',{type:'password',autocomplete:'new-password',maxlength:'64',placeholder:'Mínimo 8 caracteres, com letras e números'});
   var b=h('input',{type:'password',autocomplete:'new-password',maxlength:'64',placeholder:'Repita a nova senha'});
@@ -398,7 +416,7 @@ function ownPasswordModal(){
   var m,f=pwFields();
   var go=h('button',{class:'btn pri',onclick:async function(){var p=f.check();if(!p)return;
     if(await callSafe('trocarSenha',{novaSenha:p},go)){m.close();if(await reentrar(p))toast('Senha alterada.')}}},'Salvar nova senha');
-  m=modal('Trocar minha senha',h('div',{class:'stack'},fld('Nova senha',f.a),fld('Confirme a nova senha',f.b),h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go)));
+  m=modal('Trocar minha senha',h('div',{class:'stack'},pwFld('Nova senha',f.a),pwFld('Confirme a nova senha',f.b),h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go)));
 }
 /* trocar a senha encerra a sessão no Firebase: entra de novo com a senha nova (token novo, já com o papel atualizado) */
 async function reentrar(senha){
@@ -423,7 +441,7 @@ function changePasswordView(){
   var form=h('form',{class:'card stack',style:'margin-top:14px',onsubmit:function(e){e.preventDefault();go.click()}},
     h('h2',null,'Crie sua senha'),
     h('p',{class:'muted'},'Este é seu primeiro acesso (ou sua senha foi redefinida). Escolha uma senha só sua para continuar.'),
-    fld('Nova senha',f.a),fld('Confirme a nova senha',f.b),
+    pwFld('Nova senha',f.a),pwFld('Confirme a nova senha',f.b),
     h('div',{class:'row between'},h('button',{class:'btn',type:'button',onclick:logout},'Sair'),go));
   return h('div',{class:'view'},h('div',{class:'hero'},h('h1',null,'TriConecta'),h('p',null,'Quase lá!')),form);
 }
@@ -488,16 +506,40 @@ function viewInicio(){
   return wrap;
 }
 /* ---------- grupos ---------- */
+function adminGroups(){var G=S.allGroups||{};return Object.keys(G).map(function(g){return Object.assign({id:g},G[g])}).sort(function(a,b){return a.name.localeCompare(b.name)})}
 function newGroup(){
+  var dono=null;
+  if(isAdmin()){
+    var P=S.allProfiles||{},profs=Object.keys(P).filter(function(u){return P[u].role==='professor'&&!P[u].disabled}).sort(function(a,b){return P[a].name.localeCompare(P[b].name)});
+    if(!profs.length){toast('Crie um professor antes: todo grupo tem um professor responsável.');return}
+    dono=sel(profs.map(function(u){return [u,P[u].name+' (@'+P[u].username+')']}),profs[0],{'aria-label':'Professor responsável'});
+  }
   var m,name=h('input',{type:'text',placeholder:'Ex.: Escolinha Tri Kids',maxlength:'60'}),kind=sel(KINDS,'Escolinha'),city=h('input',{type:'text',placeholder:'Cidade / UF',maxlength:'60'}),desc=h('textarea',{placeholder:'Sobre o grupo (opcional)',maxlength:'400'});
   var go=h('button',{class:'btn pri',onclick:async function(){
     if(name.value.trim().length<2){toast('Dê um nome ao grupo.');return}
-    var r=await callSafe('criarGrupo',{nome:name.value,kind:kind.value,city:city.value,desc:desc.value},go);
-    if(r){m.close();S.tab='grupos';S.gsel=r.groupId;S.gselWait=Date.now();render();toast('Grupo criado. Agora cadastre seus alunos.')}
+    var r=await callSafe('criarGrupo',{nome:name.value,kind:kind.value,city:city.value,desc:desc.value,donoUid:dono?dono.value:null},go);
+    if(!r)return;
+    m.close();
+    if(isAdmin()){openAdminGroup(r.groupId);toast('Grupo criado. Agora cadastre os alunos.');return}
+    S.tab='grupos';S.gsel=r.groupId;S.gselWait=Date.now();render();toast('Grupo criado. Agora cadastre seus alunos.');
   }},'Criar grupo');
-  var body=h('div',{class:'stack'},fld('Nome do grupo',name),h('div',{class:'formgrid'},fld('Tipo',kind),fld('Cidade',city)),fld('Descrição',desc),
+  var body=h('div',{class:'stack'},fld('Nome do grupo',name),dono&&fld('Professor responsável',dono),h('div',{class:'formgrid'},fld('Tipo',kind),fld('Cidade',city)),fld('Descrição',desc),
     h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go));
   m=modal('Novo grupo',body);
+}
+function editGroupModal(gid,g){
+  var m,name=h('input',{type:'text',value:g.name||'',maxlength:'60'}),kind=sel(KINDS,g.kind||'Escolinha'),city=h('input',{type:'text',value:g.city||'',maxlength:'60'}),desc=h('textarea',{maxlength:'400'});desc.value=g.desc||'';
+  var go=h('button',{class:'btn pri',onclick:async function(){
+    if(name.value.trim().length<2){toast('Dê um nome ao grupo.');return}
+    if(await safe(function(){return db.doc(gpath(gid)).update({name:name.value.trim(),kind:kind.value,city:city.value.trim(),desc:desc.value.trim()})})){m.close();toast('Grupo atualizado.')}
+  }},'Salvar');
+  m=modal('Editar grupo',h('div',{class:'stack'},fld('Nome do grupo',name),h('div',{class:'formgrid'},fld('Tipo',kind),fld('Cidade',city)),fld('Descrição',desc),
+    h('div',{class:'row end'},h('button',{class:'btn',onclick:function(){m.close()}},'Cancelar'),go)));
+}
+function deleteGroup(gid,g,btn,after){
+  confirmBox('Excluir o grupo "'+g.name+'"? Somem junto as planilhas, as fichas, o chat e os avisos dele. As contas dos alunos continuam existindo.','Excluir grupo',async function(){
+    if(await callSafe('excluirGrupo',{groupId:gid},btn)){toast('Grupo excluído.');if(after)after()}
+  });
 }
 function addExistingModal(gid){
   var m,u=h('input',{type:'text',maxlength:'30',placeholder:'usuário da pessoa',autocapitalize:'none',autocomplete:'off',spellcheck:'false'});
@@ -537,7 +579,9 @@ function groupDetail(gid){
   if(g.desc)head.append(h('p',null,g.desc));
   if(coach)head.append(h('div',{class:'row'},h('button',{class:'btn pri',onclick:function(){newAccountModal('aluno',gid)}},'+ Novo aluno'),
     h('button',{class:'btn',onclick:function(){avisoModal(gid)}},'📢 Aviso para o grupo'),
-    h('button',{class:'btn',onclick:function(){addExistingModal(gid)}},'Adicionar pessoa com conta')));
+    h('button',{class:'btn',onclick:function(){addExistingModal(gid)}},'Adicionar pessoa com conta'),
+    owner&&h('button',{class:'btn',onclick:function(){editGroupModal(gid,g)}},'✏️ Editar grupo'),
+    owner&&h('button',{class:'btn danger',onclick:function(e){deleteGroup(gid,g,e.currentTarget,function(){S.gsel=null;render()})}},'🗑 Excluir grupo')));
   wrap.append(head);
   /* avisos do grupo */
   var av=(S.avisos||[]).filter(function(a){return a.groupId===gid}).sort(function(a,b){return b.ts-a.ts});
@@ -601,7 +645,37 @@ function groupDetail(gid){
 }
 
 /* ---------- painel admin ---------- */
+function openAdminGroup(gid){S.adminG=gid;syncSubs();render();window.scrollTo(0,0)}
+function adminGroupView(gid){
+  var P=S.allProfiles||{},g=(S.allGroups||{})[gid];
+  var wrap=h('div',{class:'stack'});
+  wrap.append(h('button',{class:'btn sm',onclick:function(){S.adminG=null;syncSubs();render()}},'← Voltar ao painel'));
+  if(!g){wrap.append(h('div',{class:'card empty'},'Carregando o grupo…'));return wrap}
+  var mem=S.adminMembers[gid]||{};
+  var head=h('div',{class:'card stack'},h('div',null,h('h2',null,g.name),h('div',{class:'muted'},(g.kind||'Grupo')+(g.city?' · '+g.city:'')+' · responsável: '+(P[g.ownerId]?P[g.ownerId].name:'—'))),
+    g.desc&&h('p',null,g.desc),
+    h('div',{class:'row'},h('button',{class:'btn pri',onclick:function(){newAccountModal('aluno',gid)}},'+ Novo aluno'),
+      h('button',{class:'btn',onclick:function(){addExistingModal(gid)}},'Adicionar pessoa com conta'),
+      h('button',{class:'btn',onclick:function(){avisoModal(gid)}},'📢 Aviso para o grupo'),
+      h('button',{class:'btn',onclick:function(){editGroupModal(gid,g)}},'✏️ Editar grupo'),
+      h('button',{class:'btn danger',onclick:function(e){deleteGroup(gid,g,e.currentTarget,function(){S.adminG=null;syncSubs();render()})}},'🗑 Excluir grupo')));
+  wrap.append(head);
+  var ids=Object.keys(mem).sort(function(a,b){var x=mem[a],y=mem[b];return x.role===y.role?String(x.name).localeCompare(y.name):x.role==='professor'?-1:1});
+  var list=h('div',{class:'list'});
+  if(!ids.length)list.append(h('div',{class:'empty'},'Ninguém neste grupo ainda.'));
+  ids.forEach(function(u){var m=mem[u],p=P[u]||m;
+    list.append(h('div',{class:'item',style:'flex-wrap:wrap'},h('div',{class:'avatar'},initials(m.name)),
+      h('div',{class:'grow'},h('b',null,m.name),h('div',{class:'small muted'},'@'+(m.username||'?')),
+        h('div',{class:'row',style:'margin-top:3px'},pill(m.role==='professor'?(u===g.ownerId?'Professor · responsável':'Professor'):'Aluno',m.role==='professor'?'':'ok'),p.disabled&&pill('acesso desativado','warn'),p.mustChange&&pill('aguardando 1º acesso','amber'))),
+      h('div',{class:'row'},P[u]&&accountActions(u,P[u]),
+        u!==g.ownerId&&h('button',{class:'btn sm',onclick:function(e){var b=e.currentTarget;confirmBox('Tirar '+m.name+' deste grupo? A conta continua existindo.','Tirar do grupo',function(){callSafe('removerDoGrupo',{groupId:gid,uid:u},b)})}},'Tirar do grupo'))));
+  });
+  wrap.append(h('div',{class:'card'},h('h3',null,'Participantes ('+ids.length+')'),list));
+  wrap.append(h('div',{class:'card'},h('h3',null,'📢 Avisos do grupo'),avisosList((S.adminAvisos[gid]||[]).slice().sort(function(a,b){return b.ts-a.ts}),20,function(){return true})));
+  return wrap;
+}
 function viewAdmin(){
+  if(S.adminG)return adminGroupView(S.adminG);
   var wrap=h('div',{class:'stack'});
   var P=S.allProfiles||{},G=S.allGroups||{};
   var profs=Object.keys(P).filter(function(u){return P[u].role==='professor'}).sort(function(a,b){return P[a].name.localeCompare(P[b].name)});
@@ -611,6 +685,8 @@ function viewAdmin(){
   wrap.append(h('div',{class:'grid g4'},stat(profs.length,'professores'),stat(alunos.length,'alunos'),stat(Object.keys(G).length,'grupos'),
     stat(profs.concat(alunos).filter(function(u){return P[u].mustChange}).length,'ainda sem o primeiro acesso')));
   wrap.append(h('div',{class:'row'},h('button',{class:'btn pri',onclick:function(){newAccountModal('professor')}},'+ Novo professor'),
+    h('button',{class:'btn pri',onclick:newGroup},'+ Novo grupo'),
+    h('button',{class:'btn pri',onclick:function(){newAccountModal('aluno')}},'+ Novo aluno'),
     h('button',{class:'btn',onclick:function(){avisoModal()}},'📢 Aviso para todos'),h('button',{class:'btn',onclick:function(){S.tab='competicoes';render()}},'+ Competição')));
   function personList(ids,emptyMsg){
     var l=h('div',{class:'list'});
@@ -633,11 +709,12 @@ function viewAdmin(){
   wrap.append(h('div',{class:'card'},h('h3',null,'Professores'),personList(profs,'Nenhum professor ainda. Crie o primeiro!')));
   var gl=h('div',{class:'list'});
   var gids=Object.keys(G).sort(function(a,b){return G[a].name.localeCompare(G[b].name)});
-  if(!gids.length)gl.append(h('div',{class:'empty'},'Nenhum grupo ainda. Os professores criam os grupos.'));
+  if(!gids.length)gl.append(h('div',{class:'empty'},'Nenhum grupo ainda. Use "+ Novo grupo" ou peça a um professor para criar.'));
   gids.forEach(function(g){var x=G[g];var n=alunos.filter(function(u){return (P[u].groupIds||[]).indexOf(g)>=0}).length;
-    gl.append(h('div',{class:'item'},h('div',{class:'grow'},h('b',null,x.name),h('div',{class:'small muted'},(x.kind||'')+(x.city?' · '+x.city:'')+' · dono: '+(P[x.ownerId]?P[x.ownerId].name:'—'))),pill(n+' aluno(s)','ok')))});
-  wrap.append(h('div',{class:'card'},h('h3',null,'Grupos'),gl));
-  wrap.append(h('div',{class:'card stack'},h('h3',null,'Alunos'),search,alunosBox));
+    gl.append(h('div',{class:'item'},h('div',{class:'grow'},h('b',null,x.name),h('div',{class:'small muted'},(x.kind||'')+(x.city?' · '+x.city:'')+' · responsável: '+(P[x.ownerId]?P[x.ownerId].name:'—'))),pill(n+' aluno(s)','ok'),
+      h('button',{class:'btn sm pri',onclick:function(){openAdminGroup(g)}},'Gerenciar')))});
+  wrap.append(h('div',{class:'card'},h('div',{class:'row between'},h('h3',null,'Grupos'),h('button',{class:'btn sm',onclick:newGroup},'+ Novo grupo')),gl));
+  wrap.append(h('div',{class:'card stack'},h('div',{class:'row between'},h('h3',null,'Alunos'),h('button',{class:'btn sm',onclick:function(){newAccountModal('aluno')}},'+ Novo aluno')),search,alunosBox));
   wrap.append(h('div',{class:'card'},h('h3',null,'📢 Avisos para todos'),avisosList(S.avisosGerais||[],20,function(){return true})));
   return wrap;
 }
@@ -1031,7 +1108,7 @@ function loginView(){
         c==='auth/network-request-failed'?'Sem conexão com a internet.':'Usuário ou senha incorretos.');
       btn.disabled=false;
     }
-  }},h('h2',null,'Entrar'),fld('Usuário',u),fld('Senha',p),h('div',{class:'row end'},btn),
+  }},h('h2',null,'Entrar'),fld('Usuário',u),pwFld('Senha',p),h('div',{class:'row end'},btn),
     h('p',{class:'muted small'},'Esqueceu a senha? Peça ao seu professor para gerar uma nova. Professores: falem com o administrador.'));
   return h('div',{class:'view'},h('div',{class:'hero'},h('h1',null,'TriConecta'),h('p',null,'Professores e alunos de triathlon conectados: treinos, ocorrências, grupos e competições em um só lugar.')),
     form,h('div',{style:'margin-top:14px'},installCard()));
