@@ -20,11 +20,15 @@ service cloud.firestore {
     }
     function isAdmin() { return active() && role() == 'admin'; }
     function isProf() { return active() && role() == 'professor'; }
+    // professor principal (definido pelo admin): age como professor em todos os grupos
+    function isMaster() { return isProf() && request.auth.token.principal == true; }
+    function isChefe() { return isAdmin() || isMaster(); }
 
     function memberPath(gid, uid) { return /databases/$(database)/documents/groups/$(gid)/members/$(uid); }
-    function isMember(gid) { return active() && exists(memberPath(gid, me())); }
+    function isMember(gid) { return isMaster() || (active() && exists(memberPath(gid, me()))); }
     function isCoach(gid) {
-      return isProf() && exists(memberPath(gid, me())) && get(memberPath(gid, me())).data.role == 'professor';
+      return isMaster()
+        || (isProf() && exists(memberPath(gid, me())) && get(memberPath(gid, me())).data.role == 'professor');
     }
     function isStudentOf(gid, uid) {
       return exists(memberPath(gid, uid)) && get(memberPath(gid, uid)).data.role == 'aluno';
@@ -42,7 +46,7 @@ service cloud.firestore {
 
     // ---------- perfis (escritos só pelo servidor) ----------
     match /profiles/{uid} {
-      allow read: if signedIn() && (me() == uid || isAdmin());
+      allow read: if signedIn() && (me() == uid || isChefe());
       allow write: if false;
     }
 
@@ -63,7 +67,7 @@ service cloud.firestore {
     match /groups/{gid} {
       allow read: if isMember(gid) || isAdmin();
       allow create, delete: if false;
-      allow update: if (isAdmin() || (active() && resource.data.ownerId == me()))
+      allow update: if (isChefe() || (active() && resource.data.ownerId == me()))
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'kind', 'city', 'desc'])
         && str(request.resource.data.name, 1, 60)
         && request.resource.data.kind in ['Escolinha', 'Associação', 'Equipe', 'Clube']
@@ -115,7 +119,7 @@ service cloud.firestore {
 
       // ---- ficha do aluno ----
       match /records/{rid} {
-        allow read: if (active() && resource.data.studentId == me()) || isCoach(gid);
+        allow read: if (active() && resource.data.studentId == me()) || isCoach(gid) || isAdmin();
         allow create: if isCoach(gid) && validRecord();
         // só advertências mudam depois de criadas: marcar cumprida / reabrir
         allow update: if isCoach(gid)
@@ -202,15 +206,15 @@ service cloud.firestore {
       allow delete: if active() && (resource.data.addedBy == me() || isAdmin());
     }
 
-    // ---------- provas do calendário embutido que o administrador removeu ----------
+    // ---------- provas do calendário embutido removidas pelo admin ou por professores ----------
     match /eventosOcultos/{eid} {
       allow read: if active();
-      allow create: if isAdmin() && eid.size() <= 150
+      allow create: if (isAdmin() || isProf()) && eid.size() <= 150
         && request.resource.data.keys().hasOnly(['by', 'ts'])
         && request.resource.data.by == me()
         && recentMillis(request.resource.data.ts);
       allow update: if false;
-      allow delete: if isAdmin();
+      allow delete: if isAdmin() || isProf();
     }
 
         // qualquer outra coisa: negado

@@ -37,6 +37,16 @@ function exigirProfOuAdmin(req) {
   if (!['admin', 'professor'].includes(a.token.role)) throw new HttpsError('permission-denied', 'Apenas professores podem fazer isso.');
   return a;
 }
+// Professor principal: vê todos os grupos e alunos e mexe nos alunos de qualquer grupo.
+function ehPrincipal(a) { return a.token.role === 'professor' && a.token.principal === true; }
+// Admin ou professor principal: podem cuidar de qualquer grupo.
+function ehChefe(a) { return a.token.role === 'admin' || ehPrincipal(a); }
+// Claims do papel; "principal" só vale para professor e vem do perfil (definido pelo admin).
+function claimsDe(p, mustChange) {
+  const c = { role: p.role, mustChange };
+  if (p.role === 'professor' && p.principal === true) c.principal = true;
+  return c;
+}
 function nomeValido(n) {
   n = String(n || '').trim().replace(/\s+/g, ' ');
   if (n.length < 2 || n.length > 60) throw new HttpsError('invalid-argument', 'O nome precisa ter de 2 a 60 caracteres.');
@@ -73,6 +83,7 @@ async function podeGerenciar(a, alvoUid) {
   if (alvo.role === 'admin') return false;
   if (a.token.role === 'admin') return true;
   if (alvo.role !== 'aluno') return false;
+  if (ehPrincipal(a)) return true;
   for (const gid of alvo.groupIds || []) if (await ehProfessorDoGrupo(a.uid, gid)) return true;
   return false;
 }
@@ -109,7 +120,7 @@ exports.criarAluno = onCall(async (req) => {
   const nome = nomeValido(req.data.nome), usuario = usuarioValido(req.data.usuario);
   const g = await db.doc(`groups/${gid}`).get();
   if (!g.exists) throw new HttpsError('not-found', 'Grupo não encontrado.');
-  if (a.token.role !== 'admin' && !(await ehProfessorDoGrupo(a.uid, gid))) throw new HttpsError('permission-denied', 'Você não é professor deste grupo.');
+  if (!ehChefe(a) && !(await ehProfessorDoGrupo(a.uid, gid))) throw new HttpsError('permission-denied', 'Você não é professor deste grupo.');
   const r = await criarOuErro({ nome, usuario, role: 'aluno', criadoPor: a.uid });
   await colocarNoGrupo(gid, r.uid, { name: nome, role: 'aluno', username: usuario });
   return { uid: r.uid, usuario, senha: r.senha };
@@ -124,7 +135,7 @@ exports.trocarSenha = onCall(async (req) => {
   if (/^tri-/.test(nova)) throw new HttpsError('invalid-argument', 'Escolha uma senha diferente da temporária.');
   const p = await perfil(a.uid);
   await auth.updateUser(a.uid, { password: nova });
-  await auth.setCustomUserClaims(a.uid, { role: p.role, mustChange: false });
+  await auth.setCustomUserClaims(a.uid, claimsDe(p, false));
   // a troca de senha desconecta os outros aparelhos; o app entra de novo com a senha nova
   await auth.revokeRefreshTokens(a.uid);
   await db.doc(`profiles/${a.uid}`).update({ mustChange: false });
@@ -138,7 +149,7 @@ exports.redefinirSenha = onCall(async (req) => {
   const p = await perfil(uid);
   const senha = C.senhaTemporaria();
   await auth.updateUser(uid, { password: senha });
-  await auth.setCustomUserClaims(uid, { role: p.role, mustChange: true });
+  await auth.setCustomUserClaims(uid, claimsDe(p, true));
   await auth.revokeRefreshTokens(uid); // derruba quem estiver logado com a senha antiga
   await db.doc(`profiles/${uid}`).update({ mustChange: true });
   return { usuario: p.username, senha };
@@ -195,7 +206,8 @@ exports.criarGrupo = onCall(async (req) => {
   const nome = nomeValido(req.data.nome);
   const kind = TIPOS.includes(req.data.kind) ? req.data.kind : 'Escolinha';
   const city = String(req.data.city || '').trim().slice(0, 60), desc = String(req.data.desc || '').trim().slice(0, 400);
-  const dono = a.token.role === 'admin' ? idValido(req.data.donoUid, 'Professor responsável') : a.uid;
+  const dono = a.token.role === 'admin' ? idValido(req.data.donoUid, 'Professor responsável')
+    : (ehPrincipal(a) && req.data.donoUid ? idValido(req.data.donoUid, 'Professor responsável') : a.uid);
   const p = await perfil(dono);
   if (p.role !== 'professor') throw new HttpsError('invalid-argument', 'O responsável pelo grupo precisa ser um professor.');
   if ((p.groupIds || []).length >= 30) throw new HttpsError('resource-exhausted', 'Limite de 30 grupos por pessoa.');
@@ -219,7 +231,7 @@ exports.adicionarAoGrupo = onCall(async (req) => {
   const p = await perfil(user.uid);
   if (p.role === 'admin') throw new HttpsError('invalid-argument', 'O administrador não participa de grupos.');
   const dono = g.data().ownerId === a.uid;
-  if (a.token.role !== 'admin') {
+  if (!ehChefe(a)) {
     if (!(await ehProfessorDoGrupo(a.uid, gid))) throw new HttpsError('permission-denied', 'Você não é professor deste grupo.');
     if (p.role === 'professor' && !dono) throw new HttpsError('permission-denied', 'Só o dono do grupo adiciona outros professores.');
   }
@@ -237,7 +249,7 @@ exports.removerDoGrupo = onCall(async (req) => {
   if (uid === g.data().ownerId) throw new HttpsError('invalid-argument', 'O dono não pode ser removido do próprio grupo.');
   const m = await membro(gid, uid);
   if (!m) return { ok: true };
-  if (a.token.role !== 'admin') {
+  if (!ehChefe(a)) {
     const dono = g.data().ownerId === a.uid;
     const prof = await ehProfessorDoGrupo(a.uid, gid);
     if (!(dono || (prof && m.role === 'aluno'))) throw new HttpsError('permission-denied', 'Você não pode remover esta pessoa.');
@@ -256,13 +268,47 @@ exports.excluirGrupo = onCall(async (req) => {
   const ref = db.doc(`groups/${gid}`);
   const g = await ref.get();
   if (!g.exists) return { ok: true };
-  if (a.token.role !== 'admin' && g.data().ownerId !== a.uid) throw new HttpsError('permission-denied', 'Só o dono do grupo ou o administrador podem excluí-lo.');
+  if (!ehChefe(a) && g.data().ownerId !== a.uid) throw new HttpsError('permission-denied', 'Só o dono do grupo, o professor principal ou o administrador podem excluí-lo.');
   const membros = await ref.collection('members').get();
   const b = db.batch();
   membros.docs.forEach((m) => b.update(db.doc(`profiles/${m.id}`), { groupIds: FieldValue.arrayRemove(gid) }));
   await b.commit();
   await db.recursiveDelete(ref);
   return { ok: true };
+});
+
+// O admin marca (ou desmarca) um professor como principal.
+exports.definirPrincipal = onCall(async (req) => {
+  exigirAdmin(req);
+  const uid = idValido(req.data.uid, 'Usuário'), principal = req.data.principal === true;
+  const p = await perfil(uid);
+  if (p.role !== 'professor') throw new HttpsError('invalid-argument', 'Só professores podem ser principais.');
+  const u = await auth.getUser(uid);
+  const atual = u.customClaims || {};
+  await auth.setCustomUserClaims(uid, claimsDe({ ...p, principal }, atual.mustChange === true));
+  await db.doc(`profiles/${uid}`).update({ principal });
+  return { ok: true };
+});
+
+// Muda um aluno de grupo (sai de um, entra no outro, tudo junto).
+exports.moverAluno = onCall(async (req) => {
+  const a = exigirProfOuAdmin(req);
+  const uid = idValido(req.data.uid, 'Aluno'), de = idValido(req.data.de, 'Grupo de origem'), para = idValido(req.data.para, 'Grupo de destino');
+  if (de === para) throw new HttpsError('invalid-argument', 'Escolha um grupo diferente.');
+  const p = await perfil(uid);
+  if (p.role !== 'aluno') throw new HttpsError('invalid-argument', 'Só alunos mudam de grupo por aqui.');
+  const [gDe, gPara] = await Promise.all([db.doc(`groups/${de}`).get(), db.doc(`groups/${para}`).get()]);
+  if (!gDe.exists || !gPara.exists) throw new HttpsError('not-found', 'Grupo não encontrado.');
+  if (!ehChefe(a) && !((await ehProfessorDoGrupo(a.uid, de)) && (await ehProfessorDoGrupo(a.uid, para)))) {
+    throw new HttpsError('permission-denied', 'Você precisa ser professor dos dois grupos.');
+  }
+  if (!(await membro(de, uid))) throw new HttpsError('failed-precondition', 'O aluno não está no grupo de origem.');
+  const b = db.batch();
+  b.delete(db.doc(`groups/${de}/members/${uid}`));
+  b.update(db.doc(`profiles/${uid}`), { groupIds: FieldValue.arrayRemove(de) });
+  if (!(await membro(para, uid))) await colocarNoGrupo(para, uid, p, b);
+  await b.commit();
+  return { ok: true, grupo: gPara.data().name };
 });
 
 /* ---------- notificações ---------- */

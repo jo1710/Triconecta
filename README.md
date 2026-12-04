@@ -13,6 +13,7 @@ Ninguém cria a própria conta e ninguém escolhe o próprio papel:
 |---|---|---|
 | **Administrador** (você) | workflow "Criar administrador" no GitHub | painel com todos os professores, alunos e grupos; cria professores, grupos e alunos; edita e exclui grupos; manda avisos para um grupo; redefine senhas; desativa e exclui contas; envia **aviso para todos**; cadastra competições |
 | **Professor** | administrador, no painel | cria grupos; **cria os alunos** (usuário e senha); redefine a senha, desativa e exclui os seus alunos; publica planilhas; registra a ficha; envia avisos ao grupo; cadastra competições |
+| **Professor principal** | um professor que o admin marca com ⭐ no Painel | tudo do professor e mais: aba **Geral** com todos os grupos e alunos, fichas de qualquer aluno, **mudar aluno de grupo**, criar e excluir grupos. Não cria professores e não mexe no admin |
 | **Aluno** | professor | vê o grupo, os avisos, as planilhas, a própria ficha e o calendário de competições; usa o chat do grupo |
 
 - Ao criar uma conta, o app mostra **usuário e senha temporária** (ex.: `tri-k7m4-p9xa`). Eles podem ser copiados ou enviados por WhatsApp.
@@ -27,7 +28,7 @@ Ninguém cria a própria conta e ninguém escolhe o próprio papel:
 - **Grupos** (escolinha, associação, equipe ou clube) com **chat**, separado nos tópicos Geral, Competições, Treinos e Comportamento.
 - **Planilhas de treino** semanais para o grupo todo ou para um aluno.
 - **Ficha do aluno**: resultados de treino, advertências (com o que cumprir), comportamento e notas escolares.
-- **Calendário de competições**: 73 provas já incluídas (`data/eventos.json`), e professores e o administrador podem cadastrar outras.
+- **Calendário de competições**: 73 provas já incluídas (`data/eventos.json`), e professores e o administrador podem cadastrar outras. Professores e o admin também removem provas do calendário (as do app ficam em **"Ver provas removidas"** e podem ser restauradas).
 - **App instalável (PWA)**: abre em tela cheia e **funciona sem internet** com os dados já carregados. Ao sair da conta, os dados guardados no aparelho são apagados.
 
 ## Colocar no ar: passo a passo
@@ -85,8 +86,8 @@ No Google Cloud Console, em **APIs e serviços → Credenciais**, restrinja a ch
 - **Proteções da página**: Content-Security-Policy, sem HTML montado a partir de texto digitado.
 
 ### Testes
-- `tests/regras.test.mjs`: **33 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
-- `tests/e2e.cjs`: **60 verificações** no navegador com os emuladores (auth, firestore e functions):
+- `tests/regras.test.mjs`: **38 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
+- `tests/e2e.cjs`: **73 verificações** no navegador com os emuladores (auth, firestore e functions):
   - admin, professor e aluno no primeiro acesso, com troca de senha;
   - criar professor, grupo e aluno;
   - avisos e notificações;

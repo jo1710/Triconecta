@@ -124,8 +124,9 @@ describe('grupos e participantes (só o servidor cria)', () => {
     await assertSucceeds(db(ADMIN).collection('groups').get());
     await assertSucceeds(db(ADMIN).collection(`groups/${GID}/members`).get());
   });
-  test('admin NÃO lê fichas nem chat dos grupos', async () => {
-    await assertFails(db(ADMIN).collection(`groups/${GID}/records`).get());
+  test('admin lê as fichas, mas não o chat dos grupos', async () => {
+    await assertSucceeds(db(ADMIN).collection(`groups/${GID}/records`).get());
+    await assertFails(db(ADMIN).collection(`groups/${GID}/records`).add(adv({ coachId: ADMIN })));
     await assertFails(db(ADMIN).collection(`groups/${GID}/posts`).get());
   });
   test('só o dono edita o nome do grupo', async () => {
@@ -281,10 +282,12 @@ describe('o resto', () => {
 });
 
 describe('provas removidas do calendário embutido', () => {
-  test('só o admin remove e restaura; todos leem', async () => {
+  test('admin e professores removem e restauram; aluno não; todos leem', async () => {
     await assertSucceeds(db(ADMIN).doc('eventosOcultos/m-prova-2027').set({ by: ADMIN, ts: Date.now() }));
     await assertSucceeds(db(ALUNO).collection('eventosOcultos').get());
-    await assertFails(db(PROF).doc('eventosOcultos/m-outra').set({ by: PROF, ts: Date.now() }));
+    await assertSucceeds(db(PROF).doc('eventosOcultos/m-outra').set({ by: PROF, ts: Date.now() }));
+    await assertSucceeds(db(PROF2).doc('eventosOcultos/m-outra').delete());
+    await assertFails(db(ALUNO).doc('eventosOcultos/m-x').set({ by: ALUNO, ts: Date.now() }));
     await assertFails(db(ALUNO).doc('eventosOcultos/m-prova-2027').delete());
     await assertFails(db(ADMIN).doc('eventosOcultos/m-x').set({ by: PROF, ts: Date.now() }));
     await assertFails(db(null).collection('eventosOcultos').get());
@@ -292,5 +295,34 @@ describe('provas removidas do calendário embutido', () => {
   });
   test('professor apaga a prova que cadastrou, não a de outro', async () => {
     await assertSucceeds(db(PROF).doc('events/e1').delete());
+  });
+});
+
+describe('professor principal', () => {
+  const MASTER = { role: 'professor', mustChange: false, principal: true };
+  test('vê todos os grupos, participantes, perfis e fichas', async () => {
+    await assertSucceeds(db(PROF2, MASTER).doc(`groups/${GID}`).get());
+    await assertSucceeds(db(PROF2, MASTER).collection(`groups/${GID}/members`).get());
+    await assertSucceeds(db(PROF2, MASTER).collection('profiles').get());
+    await assertSucceeds(db(PROF2, MASTER).collection(`groups/${GID}/records`).get());
+    await assertSucceeds(db(PROF2, MASTER).collection(`groups/${GID}/plans`).get());
+    await assertSucceeds(db(PROF2, MASTER).collection(`groups/${GID}/avisos`).get());
+  });
+  test('age como professor em qualquer grupo', async () => {
+    await assertSucceeds(db(PROF2, MASTER).collection(`groups/${GID}/avisos`).add(aviso(PROF2)));
+    await assertSucceeds(db(PROF2, MASTER).collection(`groups/${GID}/records`).add(adv({ coachId: PROF2 })));
+    await assertSucceeds(db(PROF2, MASTER).doc(`groups/${GID}`).update({ name: 'Renomeado' }));
+    await assertFails(db(PROF2, MASTER).doc(`groups/${GID}`).update({ ownerId: PROF2 }));
+  });
+  test('sem a marca de principal, o mesmo professor não vê', async () => {
+    await assertFails(db(PROF2).doc(`groups/${GID}`).get());
+    await assertFails(db(PROF2).collection('profiles').get());
+  });
+  test('aluno não vira principal pelo token', async () => {
+    await assertFails(db(ALUNO, { role: 'aluno', mustChange: false, principal: true }).doc(`groups/${G2}`).get());
+  });
+  test('principal não escreve perfis nem participantes', async () => {
+    await assertFails(db(PROF2, MASTER).doc(`profiles/${ALUNO}`).update({ role: 'professor' }));
+    await assertFails(db(PROF2, MASTER).doc(`groups/${GID}/members/${PROF2}`).set({ uid: PROF2, role: 'professor' }));
   });
 });
