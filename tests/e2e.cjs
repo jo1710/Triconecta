@@ -257,6 +257,34 @@ const ataque = (page, fn, arg) => page.evaluate(new Function('arg', `return (asy
   check(al !== 'PERMITIDO', 'aluno não exclui grupo (' + al + ')');
   await prof2.close();
 
+  console.log('Remover competições:');
+  await tab(prof, 'Competições');
+  await prof.getByRole('button', { name: '+ Adicionar competição' }).click();
+  await prof.locator('.modal').getByLabel('Nome da competição').fill('Travessia Teste Aracati');
+  await prof.locator('.modal').getByLabel('Data de início').fill('2027-03-10');
+  await prof.locator('.modal').getByRole('button', { name: 'Salvar' }).click();
+  check(await esperarToast(prof, /Competição adicionada/), 'professor cadastra competição');
+  const cardP = prof.locator('.card', { hasText: 'Travessia Teste Aracati' });
+  await cardP.getByRole('button', { name: 'Remover' }).click();
+  await prof.locator('.modal').getByRole('button', { name: 'Remover' }).click();
+  await cardP.waitFor({ state: 'detached', timeout: 10000 });
+  check(true, 'professor remove a competição que cadastrou');
+  const embutida = await prof.locator('.card h3').first().textContent();
+  check(await prof.locator('.card', { hasText: embutida }).getByRole('button', { name: 'Remover' }).count() === 0, 'professor não remove provas do calendário do app');
+  await tab(adm, 'Competições');
+  const cardA = adm.locator('.card', { has: adm.locator('h3', { hasText: embutida }) });
+  await cardA.getByRole('button', { name: 'Remover' }).click();
+  await adm.locator('.modal').getByRole('button', { name: 'Remover' }).click();
+  await cardA.waitFor({ state: 'detached', timeout: 10000 });
+  check(true, 'admin remove prova do calendário do app');
+  await prof.locator('.card', { has: prof.locator('h3', { hasText: embutida }) }).waitFor({ state: 'detached', timeout: 10000 });
+  check(true, 'prova removida some para os outros também');
+  await adm.getByText(/Ver provas removidas/).click();
+  await adm.locator('details .item', { hasText: embutida }).getByRole('button', { name: 'Restaurar' }).click();
+  await cardA.waitFor({ timeout: 10000 });
+  check(true, 'admin restaura a prova removida');
+  await tab(adm, 'Painel');
+
   console.log('Campo de senha:');
   const pg = await abrir(browser);
   await pg.getByLabel('Senha', { exact: true }).fill('segredo1');

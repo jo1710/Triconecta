@@ -279,3 +279,18 @@ describe('o resto', () => {
     await assertFails(db(ADMIN).collection('_notificacoesEmulador').get());
   });
 });
+
+describe('provas removidas do calendário embutido', () => {
+  test('só o admin remove e restaura; todos leem', async () => {
+    await assertSucceeds(db(ADMIN).doc('eventosOcultos/m-prova-2027').set({ by: ADMIN, ts: Date.now() }));
+    await assertSucceeds(db(ALUNO).collection('eventosOcultos').get());
+    await assertFails(db(PROF).doc('eventosOcultos/m-outra').set({ by: PROF, ts: Date.now() }));
+    await assertFails(db(ALUNO).doc('eventosOcultos/m-prova-2027').delete());
+    await assertFails(db(ADMIN).doc('eventosOcultos/m-x').set({ by: PROF, ts: Date.now() }));
+    await assertFails(db(null).collection('eventosOcultos').get());
+    await assertSucceeds(db(ADMIN).doc('eventosOcultos/m-prova-2027').delete());
+  });
+  test('professor apaga a prova que cadastrou, não a de outro', async () => {
+    await assertSucceeds(db(PROF).doc('events/e1').delete());
+  });
+});

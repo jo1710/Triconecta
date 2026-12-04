@@ -114,12 +114,24 @@ function startSubs(){
     syncSubs();schedule();
   },function(e){if(S.leaving)return;console.error(e);S.gate='Não foi possível carregar seu perfil. Recarregue a página.';render()});
   db.collection('events').onSnapshot(function(s){fsEvents=snapList(s);mergeEvents();schedule()},onErr);
+  db.collection('eventosOcultos').onSnapshot(function(s){hiddenEv=snapMap(s);mergeEvents();schedule()},onErr);
   db.collection('avisosGerais').orderBy('ts','desc').limit(20).onSnapshot(function(s){S.avisosGerais=snapList(s);schedule()},onErr);
   fetch('data/eventos.json',{cache:'no-cache'}).then(function(r){return r.ok?r.json():[]}).then(function(list){
-    staticEvents=(Array.isArray(list)?list:[]).map(function(e){e.url=httpsOnly(e.url);return e});mergeEvents();schedule();
+    staticEvents=(Array.isArray(list)?list:[]).map(function(e){e.url=httpsOnly(e.url);e.builtin=true;return e});mergeEvents();schedule();
   }).catch(function(e){console.error(e)});
 }
-function mergeEvents(){S.events=staticEvents.concat(fsEvents)}
+/* provas do calendário que vem com o app e que o administrador tirou do calendário */
+var hiddenEv={};
+function mergeEvents(){
+  S.events=staticEvents.filter(function(e){return !hiddenEv[e.id]}).concat(fsEvents);
+  S.hiddenEvents=staticEvents.filter(function(e){return hiddenEv[e.id]});
+}
+function canRemoveEvent(e){return !!e.id&&(e.builtin?isAdmin():(e.addedBy===S.uid||isAdmin()))}
+function removeEvent(e){
+  confirmBox('Remover "'+e.name+'" do calendário?'+(e.builtin?' Ela some para todos; dá para restaurar depois em "Ver provas removidas".':''),'Remover',function(){
+    safe(function(){return e.builtin?db.doc('eventosOcultos/'+e.id).set({by:S.uid,ts:Date.now()}):db.doc('events/'+e.id).delete()}).then(function(ok){if(ok)toast('Competição removida do calendário.')});
+  });
+}
 function collect(){
   function flat(o){return Object.keys(o).reduce(function(a,k){return a.concat(o[k])},[])}
   S.plans=flat(parts.plans);S.records=flat(parts.records);S.posts=flat(parts.posts);S.avisos=flat(parts.avisos);
@@ -946,7 +958,7 @@ function viewComp(){
       var u=httpsOnly(e.url);
       var acts=h('div',{class:'row'},calButtons(e));
       if(u)acts.append(h('a',{class:'btn sm',href:u,target:'_blank',rel:'noopener noreferrer'},'Site oficial ↗'));
-      if(e.id&&(e.addedBy===S.uid||(isAdmin()&&e.addedBy)))acts.append(h('button',{class:'btn sm danger',onclick:function(){confirmBox('Remover "'+e.name+'" do calendário?','Remover',function(){safe(function(){return db.doc('events/'+e.id).delete()})})}},'Remover'));
+      if(canRemoveEvent(e))acts.append(h('button',{class:'btn sm danger',onclick:function(){removeEvent(e)}},'Remover'));
       c.append(acts);
       g.append(c);
     });
@@ -960,6 +972,15 @@ function viewComp(){
   pastCb.addEventListener('change',function(){S.ev.past=pastCb.checked;draw()});
   wrap.append(h('div',{class:'card'},h('div',{class:'formgrid'},q,lv,sc,sp,st),h('label',{class:'row small',style:'margin-top:8px'},pastCb,'Mostrar competições já realizadas')));
   wrap.append(list);draw();
+  var hid=S.hiddenEvents||[];
+  if(isAdmin()&&hid.length){
+    var hl=h('div',{class:'list'});
+    hid.slice().sort(function(a,b){return a.startDate<b.startDate?-1:1}).forEach(function(e){
+      hl.append(h('div',{class:'item'},h('div',{class:'grow'},h('b',null,e.name),h('div',{class:'small muted'},fmt(e.startDate)+' · '+[e.city,e.country].filter(Boolean).join(', '))),
+        h('button',{class:'btn sm',onclick:function(ev){var b=ev.currentTarget;b.disabled=true;safe(function(){return db.doc('eventosOcultos/'+e.id).delete()}).then(function(ok){if(ok)toast('Competição de volta ao calendário.');b.disabled=false})}},'Restaurar')));
+    });
+    wrap.append(h('details',{class:'card'},h('summary',{style:'cursor:pointer;font-weight:700'},'Ver provas removidas ('+hid.length+')'),h('div',{style:'margin-top:8px'},hl)));
+  }
   wrap.append(h('p',{class:'small muted'},'Calendário montado a partir de fontes públicas (federações, organizadores e calendários de eventos). Datas podem mudar: confirme no link oficial antes de inscrever os alunos. Professores podem cadastrar as provas da sua cidade e região. Use 📅 para colocar a prova no seu Google Agenda.'));
   return wrap;
 }

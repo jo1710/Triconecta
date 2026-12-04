@@ -85,8 +85,8 @@ No Google Cloud Console, em **APIs e serviços → Credenciais**, restrinja a ch
 - **Proteções da página**: Content-Security-Policy, sem HTML montado a partir de texto digitado.
 
 ### Testes
-- `tests/regras.test.mjs`: **31 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
-- `tests/e2e.cjs`: **54 verificações** no navegador com os emuladores (auth, firestore e functions):
+- `tests/regras.test.mjs`: **33 testes** das regras no emulador do Firestore. Rodam sozinhos no GitHub Actions a cada push.
+- `tests/e2e.cjs`: **60 verificações** no navegador com os emuladores (auth, firestore e functions):
   - admin, professor e aluno no primeiro acesso, com troca de senha;
   - criar professor, grupo e aluno;
   - avisos e notificações;
@@ -147,6 +147,7 @@ groups/{gid}/records/{id}      ficha dos alunos
 groups/{gid}/posts/{id}        chat
 avisosGerais/{id}              avisos do administrador para todos
 events/{id}                    competições cadastradas
+eventosOcultos/{id}            provas do calendário do app removidas pelo admin
 ```
 
 Versão original (artifact do Claude): https://claude.ai/artifact/Bn7d6NchW1ezgPcLQPunru

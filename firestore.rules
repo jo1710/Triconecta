@@ -202,7 +202,18 @@ service cloud.firestore {
       allow delete: if active() && (resource.data.addedBy == me() || isAdmin());
     }
 
-    // qualquer outra coisa: negado
+    // ---------- provas do calendário embutido que o administrador removeu ----------
+    match /eventosOcultos/{eid} {
+      allow read: if active();
+      allow create: if isAdmin() && eid.size() <= 150
+        && request.resource.data.keys().hasOnly(['by', 'ts'])
+        && request.resource.data.by == me()
+        && recentMillis(request.resource.data.ts);
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+        // qualquer outra coisa: negado
     match /{document=**} {
       allow read, write: if false;
     }
