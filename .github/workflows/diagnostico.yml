@@ -1,0 +1,19 @@
+name: Diagnóstico
+
+# Confere se as funções do servidor respondem para o site (sem login, não altera nada).
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  funcoes:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Testar acesso às funções
+        run: |
+          U=https://southamerica-east1-triconecta-bdb64.cloudfunctions.net/trocarSenha
+          echo "== preflight (CORS)"
+          curl -s -o /dev/null -w "%{http_code}\n" -X OPTIONS -H 'Origin: https://jo1710.github.io' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: authorization,content-type' -D - $U | grep -i -E "^HTTP|access-control-allow-origin|^[0-9]"
+          echo "== chamada sem login (o esperado é 401 UNAUTHENTICATED)"
+          curl -s -w "\nstatus %{http_code}\n" -X POST -H 'Origin: https://jo1710.github.io' -H 'content-type: application/json' -d '{"data":{}}' $U | head -c 600
