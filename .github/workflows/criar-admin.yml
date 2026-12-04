@@ -34,7 +34,7 @@ jobs:
           if [ -z "$SA" ] || [ -z "$ADMIN_USUARIO" ] || [ -z "$ADMIN_SENHA" ]; then
             echo "::error::Configure os segredos FIREBASE_SERVICE_ACCOUNT, ADMIN_USUARIO e ADMIN_SENHA (veja o README)."; exit 1
           fi
-          printf '%s' "$SA" > "$RUNNER_TEMP/sa.json"
+          printf '%s' "$SA" | tr -d '\r\n' > "$RUNNER_TEMP/sa.json"
           export GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/sa.json"
           node functions/criar-admin.js
           rm -f "$RUNNER_TEMP/sa.json"
