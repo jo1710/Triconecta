@@ -1,6 +1,6 @@
 // Service worker do TriConecta: deixa o app instalável e abre sem internet.
 // Ao mudar qualquer arquivo do app, aumente a VERSAO para os celulares baixarem a nova versão.
-const VERSAO = 'triconecta-v4';
+const VERSAO = 'triconecta-v5';
 // Notificações push (Firebase Cloud Messaging): mostra o aviso mesmo com o app fechado.
 try {
   importScripts('./vendor/firebase-app-compat.js', './vendor/firebase-messaging-compat.js', './firebase-config.js');

@@ -327,7 +327,7 @@ function render(){
   if(log0)chatPos={key:log0.getAttribute('data-key'),top:log0.scrollTop,bottom:log0.scrollHeight-log0.scrollTop-log0.clientHeight<40};
   if(in0)keep={v:in0.value,f:document.activeElement===in0,s:in0.selectionStart};
   root.textContent='';
-  if(S.gate){root.append(gateView(S.gate));return}
+  if(S.gate){root.append(gateView(S.gate,S.gateLogout));return}
   /* telas de login e de troca de senha são montadas uma vez, para não perder o que foi digitado */
   if(S.login){if(!S.loginEl)S.loginEl=loginView();root.append(S.loginEl);return}
   S.loginEl=null;
@@ -1056,14 +1056,29 @@ function boot(){
   netBanner();
   var started=false;
   auth.onAuthStateChanged(async function(u){
-    if(!u){S.login=true;S.ready=false;render();return}
+    if(!u){
+      S.login=true;S.ready=false;render();
+      if(!S.leaving)try{var av=sessionStorage.getItem('tri-aviso');if(av){sessionStorage.removeItem('tri-aviso');toast(av)}}catch(e){}
+      return;
+    }
     if(started)return;
     S.login=false;S.uid=u.uid;
     var tok=null;
     try{tok=await u.getIdTokenResult()}catch(e){console.error(e)}
     if(!tok){S.gate='Não foi possível verificar sua conta. Recarregue a página.';render();return}
     var role=tok.claims.role;
-    if(['admin','professor','aluno'].indexOf(role)<0){S.gate='Sua conta ainda não tem acesso liberado. Fale com o administrador.';render();return}
+    if(['admin','professor','aluno'].indexOf(role)<0){
+      /* o papel pode ter acabado de ser definido: pede um token novo antes de desistir */
+      try{tok=await u.getIdTokenResult(true);role=tok.claims.role}catch(e){console.error(e)}
+    }
+    if(['admin','professor','aluno'].indexOf(role)<0){
+      if(!/@usuarios\.triconecta\.app$/i.test(u.email||'')){
+        /* sessão antiga do login com Google (versão anterior do app): sai e mostra a tela de usuário e senha */
+        try{sessionStorage.setItem('tri-aviso','O login com Google foi substituído por usuário e senha. Entre com os dados que você recebeu.')}catch(e){}
+        logout();return;
+      }
+      S.gate='Sua conta ainda não tem acesso liberado. Fale com o administrador.';S.gateLogout=true;render();return;
+    }
     started=true;
     if(tok.claims.mustChange){S.mustChange=true;render();return}
     startSubs();refreshPush();
